@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="black">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-  <meta name="theme-color" content="#0b1117" />
+  <meta name="theme-color" content="#000000" />
   <script>
     try {
       var t = localStorage.getItem("mapp-theme");
@@ -654,14 +654,14 @@
   <!-- COLOUR MODEL / THEME MENU POPOVER -->
   <div id="theme-menu" class="theme-menu" hidden role="menu" aria-label="Colour model">
     <div class="theme-menu-head" data-i18n="themeMenuTitle">Colour Model</div>
-    <button type="button" class="theme-opt" data-theme-pick="dark" role="menuitemradio">
-      <span class="theme-swatch sw-dark"></span>
-      <span class="theme-opt-name" data-i18n="themeDark">Emerald Dark</span>
-      <span class="theme-check">✓</span>
-    </button>
     <button type="button" class="theme-opt" data-theme-pick="black" role="menuitemradio">
       <span class="theme-swatch sw-black"></span>
       <span class="theme-opt-name" data-i18n="themeBlack">Very Black</span>
+      <span class="theme-check">✓</span>
+    </button>
+    <button type="button" class="theme-opt" data-theme-pick="dark" role="menuitemradio">
+      <span class="theme-swatch sw-dark"></span>
+      <span class="theme-opt-name" data-i18n="themeDark">Emerald Dark</span>
       <span class="theme-check">✓</span>
     </button>
     <button type="button" class="theme-opt" data-theme-pick="metallic" role="menuitemradio">

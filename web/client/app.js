@@ -193,11 +193,11 @@
 
   function currentTheme() {
     const t = document.documentElement.dataset.theme;
-    return THEME_META_COLORS[t] ? t : "dark";
+    return THEME_META_COLORS[t] ? t : "black";
   }
 
   function applyTheme(next) {
-    const theme = THEME_META_COLORS[next] ? next : "dark";
+    const theme = THEME_META_COLORS[next] ? next : "black";
     document.documentElement.dataset.theme = theme;
     try { localStorage.setItem("mapp-theme", theme); } catch {}
     const meta = document.querySelector('meta[name="theme-color"]');
