@@ -234,8 +234,9 @@
         <div id="messages-scroll" class="messages-scroll">
           <div id="messages-list" class="messages-list"></div>
           <div id="typing-indicator" class="typing-row" hidden>
-            <div class="typing-bubble">
-              <span></span><span></span><span></span>
+            <div id="typing-bubble" class="typing-bubble">
+              <div class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+              <div id="typing-detail" class="typing-detail" hidden></div>
             </div>
           </div>
         </div>

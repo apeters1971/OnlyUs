@@ -44,7 +44,7 @@
   let draftPreviewTimer = null;
   let draftPreviewAbort = null;
   let draftPreviewPromise = null;
-  let typingPeers = new Map(); // convId -> timeoutId
+  let typingPeers = new Map(); // convId -> Map<userId, { userId, charCount, direct, updatedAt, timer }>
   let peerReadAt = new Map();  // convId -> ISO string
   let sideTab = "chats";
   let searchQuery = "";
@@ -53,7 +53,13 @@
   let ws = null;
   let wsReconnectTimer = null;
   let typingSentTimer = null;
+  let typingP2PInterval = null;
   let typingActive = false;
+  let typingConvId = null;
+  let lastP2PTypingChars = -1;
+  const TYPING_P2P_INTERVAL_MS = 2500;
+  const TYPING_IDLE_STOP_MS = 4500;
+  const TYPING_REMOTE_EXPIRE_MS = 6500;
   let installPrompt = null;
   let activeEmojiCat = 0;
 
@@ -609,6 +615,13 @@
   });
 
   $("btn-logout").addEventListener("click", async () => {
+    sendTypingSignal(false);
+    for (const perConv of typingPeers.values()) {
+      for (const e of perConv.values()) {
+        if (e.timer) clearTimeout(e.timer);
+      }
+    }
+    typingPeers.clear();
     P2P.closeAll();
     if (ws) { try { ws.close(); } catch {} ws = null; }
     CRYPTO.clearCache();
@@ -770,6 +783,17 @@
       onStateChange: (peerId, state) => {
         if (state === "direct") {
           flushP2POutbox(peerId);
+          if (typingActive && typingConvId) {
+            emitP2PTypingProgress(true);
+          }
+        } else if (state === "idle") {
+          // Clear any direct P2P typing indicator for a disconnected peer
+          for (const [cid, perConv] of Array.from(typingPeers.entries())) {
+            const entry = perConv.get(peerId);
+            if (entry?.direct) {
+              setPeerTyping(cid, peerId, false);
+            }
+          }
         }
         const cur = activeConv();
         if (cur && convRecipients(cur).some((r) => r.id === peerId)) {
@@ -804,7 +828,12 @@
         await applyP2PMessageUpdate(peerId, upd);
       },
       onTyping: (peerId, data) => {
-        if (data?.conversationId) setPeerTyping(data.conversationId, !!data.active);
+        if (data?.conversationId) {
+          setPeerTyping(data.conversationId, peerId, !!data.active, {
+            direct: true,
+            charCount: data.charCount,
+          });
+        }
       },
       onRead: (peerId, data) => {
         if (data?.conversationId) {
@@ -1136,8 +1165,11 @@
         break;
       }
       case "typing": {
-        if (data?.conversationId && data.userId !== me?.id) {
-          setPeerTyping(data.conversationId, !!data.active);
+        if (data?.conversationId && data.userId && data.userId !== me?.id) {
+          setPeerTyping(data.conversationId, data.userId, !!data.active, {
+            direct: false,
+            charCount: null,
+          });
         }
         break;
       }
@@ -1178,29 +1210,143 @@
     return conv?.peer || null;
   }
 
-  function setPeerTyping(convId, active) {
-    clearTimeout(typingPeers.get(convId));
+  function getTypingEntries(convId) {
+    const perConv = typingPeers.get(convId);
+    if (!perConv || perConv.size === 0) return [];
+    return Array.from(perConv.values()).sort((a, b) => a.startedAt - b.startedAt);
+  }
+
+  function formatCharCount(n) {
+    return n === 1
+      ? I18N.t("typingCharOne")
+      : I18N.t("typingCharsMany").replace("{n}", String(n));
+  }
+
+  function formatTypingSummary(convId, compact = false) {
+    const entries = getTypingEntries(convId);
+    if (!entries.length) return "";
+    const conv = conversations.find((c) => c.id === convId) || null;
+    const grp = conv ? isGroupConv(conv) : false;
+
+    const labeled = entries.map((e) => {
+      const person = lookupPerson(conv, e.userId);
+      const name = person?.nickname || "Someone";
+      const hasChars = e.direct && e.charCount !== null && e.charCount !== undefined;
+      return { name, hasChars, charCount: e.charCount };
+    });
+
+    if (labeled.length === 1) {
+      const item = labeled[0];
+      if (item.hasChars) {
+        const chars = formatCharCount(item.charCount);
+        if (compact) return `⚡ ${item.name} · ${chars}`;
+        return `⚡ ${I18N.t("typingOne").replace("{name}", item.name)} (${chars})`;
+      }
+      if (grp) return I18N.t("typingOne").replace("{name}", item.name);
+      return I18N.t("typing");
+    }
+
+    const anyDirect = labeled.some((x) => x.hasChars);
+    const parts = labeled.map((x) => (x.hasChars ? `${x.name} (${formatCharCount(x.charCount)})` : x.name));
+    const prefix = anyDirect ? "⚡ " : "";
+    if (compact) return prefix + parts.join(", ");
+    return prefix + I18N.t("typingMany").replace("{names}", parts.join(", "));
+  }
+
+  function setPeerTyping(convId, userId, active, opts = {}) {
+    if (!convId || !userId || userId === me?.id) return;
+    let perConv = typingPeers.get(convId);
+
     if (active) {
-      typingPeers.set(convId, setTimeout(() => {
-        typingPeers.delete(convId);
+      if (!perConv) {
+        perConv = new Map();
+        typingPeers.set(convId, perConv);
+      }
+      const prev = perConv.get(userId);
+      if (prev?.timer) clearTimeout(prev.timer);
+
+      const isDirectNow = Boolean(opts.direct && P2P.isDirect(userId));
+      let charCount = null;
+      let direct = isDirectNow;
+      if (isDirectNow && opts.charCount !== null && opts.charCount !== undefined && Number.isFinite(Number(opts.charCount))) {
+        charCount = Math.max(0, Math.min(99999, Math.floor(Number(opts.charCount))));
+      } else if (!opts.direct && prev?.direct && prev.charCount !== null && (Date.now() - prev.updatedAt) < 5500 && P2P.isDirect(userId)) {
+        // Keep fresh direct P2P char count if a trailing WebSocket relay typing event arrives
+        direct = true;
+        charCount = prev.charCount;
+      }
+
+      const timer = setTimeout(() => {
+        const cur = typingPeers.get(convId);
+        if (!cur) return;
+        cur.delete(userId);
+        if (cur.size === 0) typingPeers.delete(convId);
         if (activeConvId === convId) updateTypingUI();
         renderSidebar();
-      }, 4500));
-    } else {
-      typingPeers.delete(convId);
+      }, TYPING_REMOTE_EXPIRE_MS);
+
+      perConv.set(userId, {
+        userId,
+        direct,
+        charCount,
+        startedAt: prev?.startedAt || Date.now(),
+        updatedAt: Date.now(),
+        timer,
+      });
+    } else if (perConv) {
+      const prev = perConv.get(userId);
+      if (prev?.timer) clearTimeout(prev.timer);
+      perConv.delete(userId);
+      if (perConv.size === 0) typingPeers.delete(convId);
     }
+
     if (activeConvId === convId) updateTypingUI();
     renderSidebar();
   }
 
   function updateTypingUI() {
-    const on = typingPeers.has(activeConvId);
-    $("typing-indicator").hidden = !on;
+    const entries = getTypingEntries(activeConvId);
+    const on = entries.length > 0;
+    const ind = $("typing-indicator");
+    const bubble = $("typing-bubble");
+    const detail = $("typing-detail");
+    const wasHidden = ind.hidden;
+    ind.hidden = !on;
+
+    if (on && bubble && detail) {
+      const conv = activeConv();
+      const grp = conv ? isGroupConv(conv) : false;
+      const hasDirectChars = entries.some((e) => e.direct && e.charCount !== null);
+      bubble.classList.toggle("p2p-live", hasDirectChars);
+
+      if (hasDirectChars || grp || entries.length > 1) {
+        detail.hidden = false;
+        detail.innerHTML = entries.map((e) => {
+          const person = lookupPerson(conv, e.userId);
+          const name = escapeHtml(person?.nickname || "Someone");
+          const pill = (e.direct && e.charCount !== null)
+            ? `<span class="typing-chars-pill">⚡ ${escapeHtml(formatCharCount(e.charCount))}</span>`
+            : "";
+          return `<span class="typing-entry"><span class="typing-who">${name}</span>${pill}</span>`;
+        }).join(`<span class="typing-sep">·</span>`);
+      } else {
+        detail.hidden = true;
+        detail.innerHTML = "";
+      }
+    } else if (bubble && detail) {
+      bubble.classList.remove("p2p-live");
+      detail.hidden = true;
+      detail.innerHTML = "";
+    }
+
     updateHeaderStatus();
-    if (on) scrollToBottom();
+    if (on && wasHidden) scrollToBottom();
   }
 
   async function ingestIncomingMessage(msg, isP2P) {
+    if (msg.senderId && msg.senderId !== me?.id) {
+      setPeerTyping(msg.conversationId, msg.senderId, false);
+    }
     await ensureConvInList(msg.conversationId);
     let list = messagesByConv.get(msg.conversationId);
     if (list) {
@@ -1332,10 +1478,11 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "conv-item" + (c.id === activeConvId ? " active" : "");
-      const isTyping = typingPeers.has(c.id);
+      const typingPreview = formatTypingSummary(c.id, true);
+      const isTyping = typingPreview.length > 0;
       let prev = "";
       if (isTyping) {
-        prev = I18N.t("typing");
+        prev = typingPreview;
       } else if (c.lastMessage) {
         const senderPrefix = grp && c.lastMessage.senderId !== me?.id
           ? (lookupPerson(c, c.lastMessage.senderId).nickname + ": ")
@@ -1482,6 +1629,9 @@
   async function openConversation(convId) {
     const conv = conversations.find((c) => c.id === convId);
     if (!conv) return;
+    if (typingActive && typingConvId && typingConvId !== conv.id) {
+      sendTypingSignal(false);
+    }
     activeConvId = conv.id;
     activePeer = isGroupConv(conv) ? null : (conv.peer || null);
     clearComposerContext();
@@ -1493,6 +1643,7 @@
     $("app-view").classList.add("in-chat");
 
     paintActiveHeader(conv);
+    updateTypingUI();
 
     // Ask notification permission softly once user opens a chat
     if ("Notification" in window && Notification.permission === "default") {
@@ -1559,8 +1710,9 @@
     const conv = activeConv();
     if (!conv) return;
     const el = $("peer-status");
-    if (typingPeers.has(activeConvId)) {
-      el.textContent = I18N.t("typing");
+    const typingText = formatTypingSummary(activeConvId, false);
+    if (typingText) {
+      el.textContent = typingText;
       el.className = "peer-status online";
       return;
     }
@@ -2823,21 +2975,98 @@
     btn.classList.toggle("mic-mode", !hasText);
   }
 
-  function sendTypingSignal(active) {
-    const conv = activeConv();
+  function getComposerCharCount() {
+    return Array.from(msgInput.value || "").length;
+  }
+
+  function emitP2PTypingProgress(force = false) {
+    if (!typingActive || !typingConvId) return;
+    const conv = conversations.find((c) => c.id === typingConvId);
     if (!conv) return;
-    if (!isGroupConv(conv) && activePeer?.isDemo) return;
-    if (active === typingActive) return;
-    typingActive = active;
-    let sentP2P = false;
+    const charCount = getComposerCharCount();
+    if (charCount === 0) {
+      sendTypingSignal(false);
+      return;
+    }
+    let sentAny = false;
     for (const r of convRecipients(conv)) {
       if (!r.isDemo && P2P.isDirect(r.id)) {
-        P2P.sendPacket(r.id, { type: "typing", data: { conversationId: conv.id, active } });
-        sentP2P = true;
+        P2P.sendPacket(r.id, {
+          type: "typing",
+          data: { conversationId: conv.id, active: true, charCount, direct: true },
+        });
+        sentAny = true;
       }
     }
-    if (!conv.p2pOnly && (!sentP2P || isGroupConv(conv))) {
-      wsSend({ type: "typing", data: { conversationId: conv.id, active } });
+    if (sentAny || force) {
+      lastP2PTypingChars = charCount;
+    }
+  }
+
+  function sendTypingSignal(active) {
+    const targetConvId = active ? activeConvId : (typingConvId || activeConvId);
+    const conv = conversations.find((c) => c.id === targetConvId);
+    if (!conv) {
+      if (!active) {
+        clearInterval(typingP2PInterval);
+        typingP2PInterval = null;
+        clearTimeout(typingSentTimer);
+        typingActive = false;
+        typingConvId = null;
+        lastP2PTypingChars = -1;
+      }
+      return;
+    }
+    if (!isGroupConv(conv) && conv.peer?.isDemo) return;
+
+    if (active) {
+      if (typingActive && typingConvId === conv.id) return;
+      if (typingActive && typingConvId && typingConvId !== conv.id) {
+        sendTypingSignal(false);
+      }
+      typingActive = true;
+      typingConvId = conv.id;
+      const charCount = getComposerCharCount();
+      lastP2PTypingChars = charCount;
+
+      let sentP2P = false;
+      for (const r of convRecipients(conv)) {
+        if (!r.isDemo && P2P.isDirect(r.id)) {
+          P2P.sendPacket(r.id, {
+            type: "typing",
+            data: { conversationId: conv.id, active: true, charCount, direct: true },
+          });
+          sentP2P = true;
+        }
+      }
+      if (!conv.p2pOnly && (!sentP2P || isGroupConv(conv))) {
+        // Server relay NEVER receives charCount — only direct P2P peers get live character progress!
+        wsSend({ type: "typing", data: { conversationId: conv.id, active: true } });
+      }
+      clearInterval(typingP2PInterval);
+      typingP2PInterval = setInterval(() => emitP2PTypingProgress(false), TYPING_P2P_INTERVAL_MS);
+    } else {
+      if (!typingActive) return;
+      clearInterval(typingP2PInterval);
+      typingP2PInterval = null;
+      clearTimeout(typingSentTimer);
+      typingActive = false;
+      typingConvId = null;
+      lastP2PTypingChars = -1;
+
+      let sentP2P = false;
+      for (const r of convRecipients(conv)) {
+        if (!r.isDemo && P2P.isDirect(r.id)) {
+          P2P.sendPacket(r.id, {
+            type: "typing",
+            data: { conversationId: conv.id, active: false, charCount: 0, direct: true },
+          });
+          sentP2P = true;
+        }
+      }
+      if (!conv.p2pOnly && (!sentP2P || isGroupConv(conv))) {
+        wsSend({ type: "typing", data: { conversationId: conv.id, active: false } });
+      }
     }
   }
 
@@ -2848,7 +3077,7 @@
     if (msgInput.value.trim()) {
       sendTypingSignal(true);
       clearTimeout(typingSentTimer);
-      typingSentTimer = setTimeout(() => sendTypingSignal(false), 2600);
+      typingSentTimer = setTimeout(() => sendTypingSignal(false), TYPING_IDLE_STOP_MS);
     } else {
       sendTypingSignal(false);
     }

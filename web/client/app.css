@@ -1164,22 +1164,75 @@ button, input, textarea, select {
 .typing-bubble {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 11px 15px;
+  gap: 9px;
+  padding: 9px 14px;
   border-radius: 18px;
   border-bottom-left-radius: 5px;
   background: var(--bubble-in);
   border: 1px solid var(--border);
+  max-width: min(86%, 460px);
+  transition: border-color 0.2s, box-shadow 0.2s;
 }
-.typing-bubble span {
+.typing-bubble.p2p-live {
+  border-color: rgba(16, 185, 129, 0.38);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.12);
+}
+.typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.typing-dots span {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--accent);
   animation: typingBounce 1.2s infinite ease-in-out;
 }
-.typing-bubble span:nth-child(2) { animation-delay: 0.16s; }
-.typing-bubble span:nth-child(3) { animation-delay: 0.32s; }
+.typing-dots span:nth-child(2) { animation-delay: 0.16s; }
+.typing-dots span:nth-child(3) { animation-delay: 0.32s; }
+.typing-detail {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  min-width: 0;
+}
+.typing-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.typing-who {
+  font-weight: 650;
+  color: var(--text);
+  max-width: 150px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.typing-chars-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.typing-sep {
+  color: var(--muted);
+  opacity: 0.6;
+}
 
 /* --- Composer --- */
 .composer-context {
