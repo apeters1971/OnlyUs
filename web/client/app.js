@@ -1976,6 +1976,29 @@
           bubble.appendChild(txt);
           if (p.linkPreview && p.linkPreview.url) {
             bubble.appendChild(buildLinkPreviewCard(p.linkPreview));
+          } else {
+            const msgUrl = extractFirstURL(p.text || "");
+            if (msgUrl) {
+              if (linkPreviewCache.has(msgUrl)) {
+                const cachedPrev = linkPreviewCache.get(msgUrl);
+                if (cachedPrev) bubble.appendChild(buildLinkPreviewCard(cachedPrev));
+              } else {
+                const ytId = parseYouTubeId(msgUrl);
+                if (ytId) {
+                  bubble.appendChild(buildLinkPreviewCard({
+                    url: msgUrl,
+                    kind: "youtube",
+                    videoId: ytId,
+                    siteName: "YouTube",
+                    domain: "youtube.com",
+                    title: I18N.t("fetchingPreview"),
+                  }));
+                }
+                if (!conv.p2pOnly || ytId) {
+                  hydrateMessageLinkPreview(msgUrl);
+                }
+              }
+            }
           }
         }
 
@@ -2434,21 +2457,34 @@
     const text = input.value.trim();
     if (!text || !activeConv()) return;
 
-    // If user pasted a link and hit Enter immediately while preview is prefetching, wait briefly (max 900ms)!
+    // If user pasted a link and hit Enter immediately while preview is prefetching, wait up to 3.5s!
     const detectedUrl = extractFirstURL(text);
     if (detectedUrl && !dismissedPreviewUrls.has(detectedUrl)) {
-      if (!draftLinkPreview || draftLinkPreview.url !== detectedUrl) {
+      if (!draftLinkPreview || draftPreviewUrl !== detectedUrl) {
         if (!draftPreviewPromise || draftPreviewUrl !== detectedUrl) {
           fetchDraftLinkPreview(detectedUrl);
         }
         if (draftPreviewPromise) {
-          await Promise.race([draftPreviewPromise, new Promise((r) => setTimeout(r, 900))]).catch(() => {});
+          await Promise.race([draftPreviewPromise, new Promise((r) => setTimeout(r, 3500))]).catch(() => {});
         }
       }
     }
-    const attachedPreview = (draftLinkPreview && detectedUrl && draftPreviewUrl === detectedUrl)
+    let attachedPreview = (draftLinkPreview && detectedUrl && draftPreviewUrl === detectedUrl)
       ? draftLinkPreview
       : null;
+    if (!attachedPreview && detectedUrl && !dismissedPreviewUrls.has(detectedUrl)) {
+      const ytId = parseYouTubeId(detectedUrl);
+      if (ytId) {
+        attachedPreview = {
+          url: detectedUrl,
+          kind: "youtube",
+          videoId: ytId,
+          siteName: "YouTube",
+          domain: "youtube.com",
+          title: "YouTube",
+        };
+      }
+    }
 
     input.value = "";
     autoResizeInput();
@@ -2613,10 +2649,51 @@
   }
 
   // --- Link Preview Prefetching (YouTube & Websites, E2EE inside message payload) ---
+  let hydratingPreviewUrls = new Set();
+
   function extractFirstURL(text) {
-    const m = String(text || "").match(/https?:\/\/[^\s<>"{}|\\^`[\]]+/i);
+    const s = String(text || "");
+    const m = s.match(/(?:https?:\/\/|www\.|youtu\.be\/)[^\s<>"{}|\\^`[\]]+/i);
     if (!m) return "";
-    return m[0].replace(/[.,!?;:)\]]+$/, "");
+    let u = m[0].replace(/[.,!?;:)\]]+$/, "");
+    if (!/^https?:\/\//i.test(u)) u = "https://" + u;
+    return u;
+  }
+
+  function parseYouTubeId(urlStr) {
+    try {
+      const u = new URL(urlStr);
+      const host = u.hostname.toLowerCase().replace(/^(www|m|music)\./, "");
+      if (host === "youtu.be") {
+        const seg = u.pathname.replace(/^\/+/, "").split("/")[0];
+        return /^[A-Za-z0-9_-]{11}$/.test(seg) ? seg : "";
+      }
+      if (host !== "youtube.com" && host !== "youtube-nocookie.com") return "";
+      const v = u.searchParams.get("v");
+      if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) return v;
+      const parts = u.pathname.replace(/^\/+/, "").split("/");
+      if (parts.length >= 2 && ["shorts", "embed", "live", "v"].includes(parts[0]) && /^[A-Za-z0-9_-]{11}$/.test(parts[1])) {
+        return parts[1];
+      }
+    } catch {}
+    return "";
+  }
+
+  function hydrateMessageLinkPreview(url) {
+    if (!url || linkPreviewCache.has(url) || hydratingPreviewUrls.has(url)) return;
+    hydratingPreviewUrls.add(url);
+    api(`/api/link-preview?url=${encodeURIComponent(url)}`)
+      .then((res) => {
+        hydratingPreviewUrls.delete(url);
+        const prev = res.preview || null;
+        if (prev) {
+          linkPreviewCache.set(url, prev);
+          if (activeConvId) renderMessages(false);
+        }
+      })
+      .catch(() => {
+        hydratingPreviewUrls.delete(url);
+      });
   }
 
   function renderDraftLinkPreview(state, prev = null) {
@@ -2697,7 +2774,6 @@
       })
       .catch((err) => {
         if (err?.name !== "AbortError") {
-          linkPreviewCache.set(url, null);
           if (draftPreviewUrl === url) renderDraftLinkPreview("hidden");
         }
         return null;

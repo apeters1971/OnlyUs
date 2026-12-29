@@ -1,4 +1,4 @@
-const CACHE = "directapp-static-v4";
+const CACHE = "directapp-static-v5";
 const ASSETS = [
   "/",
   "/static/app.css",

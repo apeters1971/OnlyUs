@@ -40,7 +40,7 @@ const (
 	previewMaxHTMLBytes  = 512 * 1024
 	previewMaxImageBytes = 2 * 1024 * 1024
 	previewMaxThumbWidth = 480
-	previewUserAgent     = "DirectApp-LinkPreview/1.0 (+https://directapp.local)"
+	previewUserAgent     = "Mozilla/5.0 (compatible; DirectApp/1.0; +https://directapp.local)"
 )
 
 // linkPreviewClientOverride is nil in production (using the SSRF-hardened client).
@@ -63,7 +63,7 @@ func (s *Server) handleLinkPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 7*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
 	client := linkPreviewClientOverride
@@ -115,7 +115,7 @@ func isPublicIP(ip net.IP) bool {
 }
 
 func newSafePreviewClient() *http.Client {
-	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	tr := &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -127,23 +127,38 @@ func newSafePreviewClient() *http.Client {
 			if err != nil || len(ips) == 0 {
 				return nil, errors.New("dns lookup failed")
 			}
-			var allowed net.IP
+			var v4s, v6s []net.IP
 			for _, ipAddr := range ips {
 				if !isPublicIP(ipAddr.IP) {
 					return nil, errors.New("blocked private or local network address")
 				}
-				if allowed == nil {
-					allowed = ipAddr.IP
+				if ipAddr.IP.To4() != nil {
+					v4s = append(v4s, ipAddr.IP)
+				} else {
+					v6s = append(v6s, ipAddr.IP)
 				}
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(allowed.String(), port))
+			// Prefer IPv4 first, then fall back to IPv6 so networks without IPv6 routing never fail!
+			ordered := append(v4s, v6s...)
+			var lastErr error
+			for _, ip := range ordered {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			if lastErr == nil {
+				lastErr = errors.New("no reachable public ip")
+			}
+			return nil, lastErr
 		},
 	}
 	return &http.Client{
-		Timeout:   6 * time.Second,
+		Timeout:   8 * time.Second,
 		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 4 {
+			if len(via) >= 5 {
 				return errors.New("too many redirects")
 			}
 			if _, err := validatePreviewURL(req.URL.String()); err != nil {
@@ -391,7 +406,15 @@ func fetchAndShrinkThumbnail(ctx context.Context, client *http.Client, imgURL st
 	if err != nil || len(raw) == 0 {
 		return "", errors.New("empty image")
 	}
-	return shrinkImageToDataURI(raw)
+	if dataURI, err := shrinkImageToDataURI(raw); err == nil {
+		return dataURI, nil
+	}
+	// Pass through compact WebP thumbnails natively (all modern browsers render WebP)
+	ct := strings.ToLower(res.Header.Get("Content-Type"))
+	if strings.Contains(ct, "image/webp") && len(raw) <= 96*1024 {
+		return "data:image/webp;base64," + base64.StdEncoding.EncodeToString(raw), nil
+	}
+	return "", errors.New("unsupported image format")
 }
 
 func shrinkImageToDataURI(raw []byte) (string, error) {
