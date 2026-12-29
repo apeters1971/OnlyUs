@@ -1,6 +1,6 @@
-// IndexedDB local storage for E2EE identity keys, direct P2P message history, and media blobs.
+// IndexedDB local storage for E2EE identity keys, direct P2P messages, P2P-only outbox queue, and media blobs.
 window.MAPP_DB = (() => {
-  const DB_NAME = "mapp_local_v1";
+  const DB_NAME = "directapp_local_v2";
   const DB_VERSION = 1;
   let dbPromise = null;
 
@@ -16,6 +16,11 @@ window.MAPP_DB = (() => {
         if (!db.objectStoreNames.contains("p2pMessages")) {
           const store = db.createObjectStore("p2pMessages", { keyPath: "id" });
           store.createIndex("byConv", "conversationId", { unique: false });
+        }
+        if (!db.objectStoreNames.contains("p2pOutbox")) {
+          const out = db.createObjectStore("p2pOutbox", { keyPath: "key" }); // `${messageId}:${peerId}`
+          out.createIndex("byPeer", "peerId", { unique: false });
+          out.createIndex("byConv", "conversationId", { unique: false });
         }
         if (!db.objectStoreNames.contains("media")) {
           db.createObjectStore("media", { keyPath: "id" });
@@ -50,6 +55,10 @@ window.MAPP_DB = (() => {
     return tx("p2pMessages", "readwrite", (s) => s.put(msg));
   }
 
+  async function getP2PMessage(id) {
+    return tx("p2pMessages", "readonly", (s) => s.get(id));
+  }
+
   async function listP2PMessages(conversationId) {
     const db = await open();
     return new Promise((resolve, reject) => {
@@ -59,6 +68,38 @@ window.MAPP_DB = (() => {
       req.onsuccess = () => resolve(req.result || []);
       req.onerror = () => reject(req.error);
     });
+  }
+
+  // P2P-Only Outbox Queue: holds messages locally until target peer's direct WebRTC DataChannel opens!
+  async function enqueueP2POutbox(peerId, conversationId, msg, encryptedMediaBytes = null) {
+    const key = `${msg.id}:${peerId}`;
+    return tx("p2pOutbox", "readwrite", (s) => s.put({
+      key,
+      messageId: msg.id,
+      peerId,
+      conversationId,
+      msg,
+      encryptedMediaBytes: encryptedMediaBytes || null,
+      createdAt: Date.now(),
+    }));
+  }
+
+  async function listOutboxForPeer(peerId) {
+    const db = await open();
+    return new Promise((resolve, reject) => {
+      const t = db.transaction("p2pOutbox", "readonly");
+      const idx = t.objectStore("p2pOutbox").index("byPeer");
+      const req = idx.getAll(IDBKeyRange.only(peerId));
+      req.onsuccess = () => {
+        const items = (req.result || []).sort((a, b) => a.createdAt - b.createdAt);
+        resolve(items);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function removeOutboxItem(key) {
+    return tx("p2pOutbox", "readwrite", (s) => s.delete(key));
   }
 
   async function saveMedia(id, blob, mime) {
@@ -73,7 +114,11 @@ window.MAPP_DB = (() => {
     saveIdentity,
     getIdentity,
     saveP2PMessage,
+    getP2PMessage,
     listP2PMessages,
+    enqueueP2POutbox,
+    listOutboxForPeer,
+    removeOutboxItem,
     saveMedia,
     getMedia,
   };

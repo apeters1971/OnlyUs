@@ -133,6 +133,9 @@ window.MAPP_P2P = (() => {
       case "read":
         handlers.onRead?.(entry.peerId, pkt.data);
         break;
+      case "receipt":
+        handlers.onReceipt?.(entry.peerId, pkt.data);
+        break;
       case "mediaStart": {
         entry.incomingMedia.set(pkt.mediaId, {
           totalChunks: pkt.totalChunks,

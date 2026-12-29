@@ -34,6 +34,7 @@
   let decryptedCache = new Map(); // msgId -> payload
   let mediaUrlCache = new Map();  // mediaId -> objectURL
   let pendingP2PMedia = new Map(); // mediaId -> Uint8Array (arrived before msg)
+  let expandedDeliveryMsgIds = new Set(); // msgIds whose 3-stage delivery card is expanded
   let typingPeers = new Map(); // convId -> timeoutId
   let peerReadAt = new Map();  // convId -> ISO string
   let sideTab = "chats";
@@ -304,17 +305,93 @@
     return true;
   }
 
-  async function decryptEnvelope(msg, peerPubJwk) {
+  function activeConv() {
+    return conversations.find((c) => c.id === activeConvId) || null;
+  }
+
+  function isGroupConv(conv) {
+    return conv?.kind === "group";
+  }
+
+  function convTitle(conv) {
+    if (!conv) return "DirectApp";
+    return isGroupConv(conv) ? (conv.title || "Group") : (conv.peer?.nickname || "DirectApp");
+  }
+
+  function convRecipients(conv) {
+    if (!conv || !me) return [];
+    if (isGroupConv(conv)) {
+      return (conv.members || []).filter((m) => m.id !== me.id);
+    }
+    return conv.peer ? [conv.peer] : [];
+  }
+
+  function lookupPerson(conv, userId) {
+    if (!userId) return { id: "", nickname: "Unknown" };
+    if (me && userId === me.id) return me;
+    if (conv?.members) {
+      const m = conv.members.find((x) => x.id === userId);
+      if (m) return m;
+    }
+    if (conv?.peer && conv.peer.id === userId) return conv.peer;
+    return findContact(userId) || { id: userId, nickname: "Member" };
+  }
+
+  function senderColor(userId) {
+    const colors = ["#34d399", "#38bdf8", "#a78bfa", "#fbbf24", "#f472b6", "#2dd4bf"];
+    let h = 0;
+    const s = String(userId || "");
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return colors[h % colors.length];
+  }
+
+  function renderConvAvatar(el, conv, showOnline = false) {
+    if (!el || !conv) return;
+    if (!isGroupConv(conv)) {
+      renderAvatar(el, conv.peer || { id: conv.id, nickname: conv.title || "Chat" }, showOnline);
+      return;
+    }
+    el.innerHTML = "";
+    el.style.background = avatarBg("grp:" + conv.id);
+    el.textContent = initials(conv.title || "GR");
+    const anyOnline = convRecipients(conv).some((m) => m.online || m.isDemo);
+    if (showOnline && anyOnline) {
+      const dot = document.createElement("span");
+      dot.className = "online-dot";
+      el.appendChild(dot);
+    }
+  }
+
+  async function getConversationKey(conv) {
+    if (!myPrivKey || !conv) return null;
+    if (isGroupConv(conv)) {
+      const cached = CRYPTO.getCachedGroupKey(conv.id);
+      if (cached) return cached.aesKey;
+      if (!conv.myGroupKey) return null;
+      const entry = await CRYPTO.unwrapGroupKey(myPrivKey, conv.myGroupKey, conv.id);
+      return entry?.aesKey || null;
+    }
+    if (!conv.peer?.publicKeyJwk) return null;
+    return CRYPTO.deriveConversationKey(myPrivKey, conv.peer.publicKeyJwk, conv.id);
+  }
+
+  async function decryptEnvelope(msg, convOrPubJwk) {
     if (!msg) return null;
     if (msg.deleted) return { kind: msg.kind || "text", text: "" };
     if (!msg.e2ee) return { kind: msg.kind || "text", text: msg.ciphertext || "" };
     const cached = decryptedCache.get(`${msg.id}|${msg.iv}|${msg.ciphertext?.slice(0, 16)}`);
     if (cached) return cached;
-    if (!myPrivKey || !peerPubJwk) {
-      return { kind: msg.kind || "text", text: "🔒 [Encrypted message — waiting for key]" };
-    }
     try {
-      const key = await CRYPTO.deriveConversationKey(myPrivKey, peerPubJwk, msg.conversationId);
+      let key = null;
+      if (typeof convOrPubJwk === "string") {
+        if (myPrivKey && convOrPubJwk) key = await CRYPTO.deriveConversationKey(myPrivKey, convOrPubJwk, msg.conversationId);
+      } else {
+        const conv = convOrPubJwk || conversations.find((c) => c.id === msg.conversationId);
+        key = await getConversationKey(conv);
+      }
+      if (!key) {
+        return { kind: msg.kind || "text", text: "🔒 [Encrypted message — waiting for key]" };
+      }
       const payload = await CRYPTO.decryptJSON(key, msg.conversationId, msg.iv, msg.ciphertext);
       decryptedCache.set(`${msg.id}|${msg.iv}|${msg.ciphertext?.slice(0, 16)}`, payload);
       return payload;
@@ -323,7 +400,7 @@
     }
   }
 
-  async function resolveMediaUrl(msg, peerPubJwk) {
+  async function resolveMediaUrl(msg, convOrPubJwk) {
     if (!msg.mediaId) return "";
     if (mediaUrlCache.has(msg.mediaId)) return mediaUrlCache.get(msg.mediaId);
 
@@ -348,9 +425,16 @@
       pendingP2PMedia.delete(msg.mediaId);
     }
 
-    if (!myPrivKey || !peerPubJwk || !msg.mediaIv) return "";
+    if (!myPrivKey || !msg.mediaIv) return "";
     try {
-      const key = await CRYPTO.deriveConversationKey(myPrivKey, peerPubJwk, msg.conversationId);
+      let key = null;
+      if (typeof convOrPubJwk === "string") {
+        key = await CRYPTO.deriveConversationKey(myPrivKey, convOrPubJwk, msg.conversationId);
+      } else {
+        const conv = convOrPubJwk || conversations.find((c) => c.id === msg.conversationId);
+        key = await getConversationKey(conv);
+      }
+      if (!key) return "";
       const plainBuf = await CRYPTO.decryptMedia(key, msg.conversationId, msg.mediaIv, encBytes);
       const mime = msg.payload?.mime || msg.mediaMime || "application/octet-stream";
       const blob = new Blob([plainBuf], { type: mime });
@@ -497,8 +581,8 @@
 
   async function decryptConversationPreviews() {
     for (const c of conversations) {
-      if (c.lastMessage && c.peer?.publicKeyJwk) {
-        c.lastMessage.payload = await decryptEnvelope(c.lastMessage, c.peer.publicKeyJwk);
+      if (c.lastMessage) {
+        c.lastMessage.payload = await decryptEnvelope(c.lastMessage, c);
       }
       // Also check if a newer local direct-P2P message exists in IndexedDB!
       const p2pMsgs = await DB.listP2PMessages(c.id).catch(() => []);
@@ -506,13 +590,89 @@
         p2pMsgs.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
         const newestP2P = p2pMsgs[p2pMsgs.length - 1];
         if (!c.lastMessage || new Date(newestP2P.createdAt) > new Date(c.lastMessage.createdAt)) {
-          newestP2P.payload = await decryptEnvelope(newestP2P, c.peer?.publicKeyJwk);
+          newestP2P.payload = await decryptEnvelope(newestP2P, c);
           c.lastMessage = newestP2P;
           c.updatedAt = newestP2P.createdAt;
         }
       }
     }
     conversations.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+  }
+
+  function ensureP2PForConv(conv, force = false) {
+    if (!conv) return;
+    for (const r of convRecipients(conv)) {
+      if (!r.isDemo && r.online) {
+        P2P.ensureConnection(r.id, conv.id, force);
+      }
+    }
+  }
+
+  // Flush any locally queued P2P-Only messages/media the moment a peer's direct WebRTC channel opens!
+  async function flushP2POutbox(peerId) {
+    const items = await DB.listOutboxForPeer(peerId).catch(() => []);
+    if (!items.length) return;
+    let deliveredCount = 0;
+    for (const item of items) {
+      if (!P2P.isDirect(peerId)) break;
+      if (item.encryptedMediaBytes && item.msg?.mediaId) {
+        const bytes = item.encryptedMediaBytes instanceof Uint8Array
+          ? item.encryptedMediaBytes
+          : new Uint8Array(item.encryptedMediaBytes);
+        const okMedia = await P2P.sendMediaBlob(peerId, item.msg.mediaId, bytes);
+        if (!okMedia) break;
+      }
+      const ok = P2P.sendPacket(peerId, { type: "msg", data: stripTransient(item.msg) });
+      if (!ok) break;
+      await DB.removeOutboxItem(item.key).catch(() => {});
+      applyReceiptUpdate(item.conversationId, item.messageId, {
+        userId: peerId,
+        deliveredAt: new Date().toISOString(),
+        deliveredVia: "p2p",
+      });
+      deliveredCount++;
+    }
+    if (deliveredCount > 0) {
+      const peer = findContact(peerId);
+      showToast(`⚡ Delivered ${deliveredCount} queued P2P message${deliveredCount > 1 ? "s" : ""} to ${peer?.nickname || "peer"}`);
+    }
+  }
+
+  function applyReceiptUpdate(convId, msgId, rec) {
+    if (!convId || !msgId || !rec?.userId) return;
+    const conv = conversations.find((c) => c.id === convId);
+    const list = messagesByConv.get(convId);
+    const msg = list?.find((m) => m.id === msgId);
+    const applyTo = (target) => {
+      if (!target) return;
+      if (!Array.isArray(target.receipts)) target.receipts = [];
+      let entry = target.receipts.find((r) => r.userId === rec.userId);
+      if (!entry) {
+        const who = lookupPerson(conv, rec.userId);
+        entry = {
+          userId: rec.userId,
+          nickname: rec.nickname || who.nickname || "Member",
+          hasPhoto: rec.hasPhoto ?? !!who.hasPhoto,
+          photoUpdatedAt: rec.photoUpdatedAt || who.photoUpdatedAt || "",
+          serverAt: "",
+          deliveredAt: "",
+          deliveredVia: "",
+          seenAt: "",
+        };
+        target.receipts.push(entry);
+      }
+      if (rec.serverAt && !entry.serverAt) entry.serverAt = rec.serverAt;
+      if (rec.deliveredAt && !entry.deliveredAt) entry.deliveredAt = rec.deliveredAt;
+      if (rec.deliveredVia && (!entry.deliveredVia || rec.deliveredVia === "p2p")) entry.deliveredVia = rec.deliveredVia;
+      if (rec.seenAt && !entry.seenAt) entry.seenAt = rec.seenAt;
+      if (entry.seenAt && !entry.deliveredAt) entry.deliveredAt = entry.seenAt;
+      if (target.transport === "p2p") {
+        DB.saveP2PMessage(stripTransient(target)).catch(() => {});
+      }
+    };
+    applyTo(msg);
+    if (conv?.lastMessage?.id === msgId && conv.lastMessage !== msg) applyTo(conv.lastMessage);
+    if (activeConvId === convId) renderMessages(false);
   }
 
   function enterApp() {
@@ -540,17 +700,36 @@
   function initP2P() {
     P2P.init(me.id, wsSend, {
       onStateChange: (peerId, state) => {
-        if (activePeer && activePeer.id === peerId) {
+        if (state === "direct") {
+          flushP2POutbox(peerId);
+        }
+        const cur = activeConv();
+        if (cur && convRecipients(cur).some((r) => r.id === peerId)) {
           updateHeaderTransport();
+          updateP2POnlyBanner();
         }
       },
       onMessage: async (peerId, msg) => {
         msg.transport = "p2p";
-        const peer = findContact(peerId);
-        if (peer?.publicKeyJwk) {
-          msg.payload = await decryptEnvelope(msg, peer.publicKeyJwk);
+        await ensureConvInList(msg.conversationId);
+        const conv = conversations.find((c) => c.id === msg.conversationId);
+        if (conv) {
+          msg.payload = await decryptEnvelope(msg, conv);
         }
         await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
+        // Immediately confirm direct P2P delivery to sender!
+        const nowIso = new Date().toISOString();
+        const isViewing = activeConvId === msg.conversationId && document.visibilityState === "visible";
+        P2P.sendPacket(peerId, {
+          type: "receipt",
+          data: {
+            conversationId: msg.conversationId,
+            messageId: msg.id,
+            deliveredAt: nowIso,
+            deliveredVia: "p2p",
+            seenAt: isViewing ? nowIso : "",
+          },
+        });
         await ingestIncomingMessage(msg, true);
       },
       onMessageUpdate: async (peerId, upd) => {
@@ -561,9 +740,26 @@
       },
       onRead: (peerId, data) => {
         if (data?.conversationId) {
-          peerReadAt.set(data.conversationId, data.readAt || new Date().toISOString());
+          const ts = data.readAt || new Date().toISOString();
+          peerReadAt.set(data.conversationId, ts);
+          // Mark all our outgoing messages in this conversation as seen by peerId!
+          const list = messagesByConv.get(data.conversationId) || [];
+          for (const m of list) {
+            if (m.senderId === me.id && new Date(m.createdAt) <= new Date(ts)) {
+              applyReceiptUpdate(data.conversationId, m.id, { userId: peerId, seenAt: ts, deliveredVia: "p2p" });
+            }
+          }
           if (activeConvId === data.conversationId) renderMessages(false);
         }
+      },
+      onReceipt: (peerId, data) => {
+        if (!data?.conversationId || !data?.messageId) return;
+        applyReceiptUpdate(data.conversationId, data.messageId, {
+          userId: peerId,
+          deliveredAt: data.deliveredAt || "",
+          deliveredVia: data.deliveredVia || "p2p",
+          seenAt: data.seenAt || "",
+        });
       },
       onMediaBlob: async (peerId, mediaId, encBytes) => {
         pendingP2PMedia.set(mediaId, encBytes);
@@ -591,10 +787,12 @@
     ws = new WebSocket(`${proto}//${location.host}/ws/client`);
     ws.onopen = () => {
       $("ws-dot").classList.add("ok");
-      $("ws-label").textContent = I18N.t("e2eeReady");
-      // Try establishing direct P2P with active online peer right away
-      if (activePeer && !activePeer.isDemo && activePeer.online) {
-        P2P.ensureConnection(activePeer.id, activeConvId);
+      $("ws-label").textContent = "DirectApp · " + I18N.t("e2eeReady");
+      // Try establishing direct P2P with active online peer(s) right away
+      ensureP2PForConv(activeConv());
+      // Also connect to online contacts in any P2P-Only chats so queued outbox messages flush automatically!
+      for (const c of conversations) {
+        if (c.p2pOnly) ensureP2PForConv(c);
       }
     };
     ws.onclose = () => {
@@ -633,17 +831,31 @@
         }
         for (const conv of conversations) {
           if (conv.peer?.id === userId) { conv.peer.online = !!online; conv.peer.lastSeenAt = lastSeenAt; }
+          if (conv.members) {
+            for (const m of conv.members) {
+              if (m.id === userId) { m.online = !!online; m.lastSeenAt = lastSeenAt; }
+            }
+          }
+          // If this peer just came online and we share a P2P-Only chat, link P2P to flush queued outbox!
+          if (online && conv.p2pOnly && convRecipients(conv).some((r) => r.id === userId && !r.isDemo)) {
+            P2P.ensureConnection(userId, conv.id);
+          }
         }
-        if (activePeer && activePeer.id === userId) {
-          activePeer.online = !!online;
-          activePeer.lastSeenAt = lastSeenAt;
-          if (online && !activePeer.isDemo) {
-            P2P.ensureConnection(activePeer.id, activeConvId);
+        const cur = activeConv();
+        if (cur && convRecipients(cur).some((r) => r.id === userId)) {
+          if (activePeer && activePeer.id === userId) {
+            activePeer.online = !!online;
+            activePeer.lastSeenAt = lastSeenAt;
+          }
+          const target = lookupPerson(cur, userId);
+          if (online && !target.isDemo) {
+            P2P.ensureConnection(userId, cur.id);
           } else if (!online) {
-            P2P.closePeer(activePeer.id);
+            P2P.closePeer(userId);
           }
           updateHeaderStatus();
           updateHeaderTransport();
+          updateP2POnlyBanner();
         }
         renderSidebar();
         break;
@@ -652,14 +864,65 @@
         await refreshLists();
         break;
       }
+      case "conversationUpdated": {
+        const upd = data;
+        if (!upd?.id) break;
+        const idx = conversations.findIndex((c) => c.id === upd.id);
+        if (upd.lastMessage) upd.lastMessage.payload = await decryptEnvelope(upd.lastMessage, upd);
+        if (idx >= 0) {
+          // Preserve locally merged lastMessage if newer
+          const prev = conversations[idx];
+          if (prev.lastMessage && (!upd.lastMessage || new Date(prev.lastMessage.createdAt) > new Date(upd.lastMessage.createdAt))) {
+            upd.lastMessage = prev.lastMessage;
+          }
+          conversations[idx] = upd;
+        } else {
+          conversations.unshift(upd);
+        }
+        conversations.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+        if (activeConvId === upd.id) {
+          paintActiveHeader(upd);
+          if ($("group-info-dialog").open) renderGroupInfoModal(upd);
+          if ($("security-dialog").open) {
+            $("sec-p2p-only").checked = !!upd.p2pOnly;
+            refreshSecurityStats();
+          }
+        }
+        renderSidebar();
+        break;
+      }
+      case "conversationRemoved": {
+        const convId = data?.conversationId;
+        if (!convId) break;
+        conversations = conversations.filter((c) => c.id !== convId);
+        messagesByConv.delete(convId);
+        if (activeConvId === convId) {
+          activeConvId = "";
+          activePeer = null;
+          $("active-chat").hidden = true;
+          $("empty-state").hidden = false;
+          $("app-view").classList.remove("in-chat");
+          if ($("group-info-dialog").open) $("group-info-dialog").close();
+        }
+        renderSidebar();
+        break;
+      }
       case "messageNew": {
         const msg = data;
         if (!msg) break;
         msg.transport = msg.transport || "relay";
         await ensureConvInList(msg.conversationId);
         const conv = conversations.find((c) => c.id === msg.conversationId);
-        if (conv?.peer?.publicKeyJwk) {
-          msg.payload = await decryptEnvelope(msg, conv.peer.publicKeyJwk);
+        if (conv) {
+          msg.payload = await decryptEnvelope(msg, conv);
+        }
+        // Confirm device delivery to the server so sender's per-member timeline advances to "User Device"!
+        if (msg.senderId !== me.id) {
+          const status = (activeConvId === msg.conversationId && document.visibilityState === "visible") ? "seen" : "delivered";
+          api(`/api/conversations/${encodeURIComponent(msg.conversationId)}/messages/${encodeURIComponent(msg.id)}/receipt`, {
+            method: "POST",
+            body: JSON.stringify({ status, via: "relay" }),
+          }).catch(() => {});
         }
         await ingestIncomingMessage(msg, false);
         break;
@@ -668,20 +931,27 @@
         const msg = data;
         if (!msg) break;
         const conv = conversations.find((c) => c.id === msg.conversationId);
-        if (conv?.peer?.publicKeyJwk) {
-          msg.payload = await decryptEnvelope(msg, conv.peer.publicKeyJwk);
+        if (conv) {
+          msg.payload = await decryptEnvelope(msg, conv);
         }
         const list = messagesByConv.get(msg.conversationId);
         if (list) {
           const idx = list.findIndex((m) => m.id === msg.id);
           if (idx >= 0) {
             msg.transport = list[idx].transport || msg.transport;
+            if (!msg.receipts?.length && list[idx].receipts?.length) msg.receipts = list[idx].receipts;
             list[idx] = msg;
           }
         }
         if (conv?.lastMessage?.id === msg.id) conv.lastMessage = msg;
         if (activeConvId === msg.conversationId) renderMessages(false);
         renderSidebar();
+        break;
+      }
+      case "messageReceipt": {
+        if (data?.conversationId && data?.messageId && data?.receipt) {
+          applyReceiptUpdate(data.conversationId, data.messageId, data.receipt);
+        }
         break;
       }
       case "typing": {
@@ -706,15 +976,10 @@
       conversations = cRes.conversations || [];
       contacts = uRes.contacts || [];
       await decryptConversationPreviews();
-      if (activeConvId) {
-        const c = conversations.find((x) => x.id === activeConvId);
-        if (c?.peer) {
-          activePeer = c.peer;
-          renderAvatar($("peer-avatar"), activePeer, true);
-          $("peer-name").textContent = activePeer.nickname;
-          updateHeaderStatus();
-          updateHeaderTransport();
-        }
+      const c = activeConv();
+      if (c) {
+        activePeer = c.peer || null;
+        paintActiveHeader(c);
       }
       renderSidebar();
     } catch {}
@@ -793,8 +1058,8 @@
       target.iv = upd.iv;
       target.ciphertext = upd.ciphertext;
       target.editedAt = upd.editedAt || new Date().toISOString();
-      if (conv?.peer?.publicKeyJwk) {
-        target.payload = await decryptEnvelope(target, conv.peer.publicKeyJwk);
+      if (conv) {
+        target.payload = await decryptEnvelope(target, conv);
       }
     } else if (action === "delete") {
       target.deleted = true;
@@ -839,7 +1104,7 @@
 
   function notifyDesktop(conv, msg) {
     if (document.visibilityState === "visible" || !("Notification" in window) || Notification.permission !== "granted") return;
-    const title = conv.peer?.nickname || "MApp";
+    const title = convTitle(conv);
     const body = previewText(msg);
     try {
       new Notification(title, { body, icon: "/static/icon-192.png", tag: conv.id });
@@ -872,29 +1137,44 @@
     chatList.innerHTML = "";
     const filteredConvs = conversations.filter((c) => {
       if (!q) return true;
-      const p = c.peer;
-      return (p?.nickname || "").toLowerCase().includes(q) ||
-        (p?.handle || "").toLowerCase().includes(q) ||
-        previewText(c.lastMessage).toLowerCase().includes(q);
+      const title = convTitle(c).toLowerCase();
+      const handle = (c.peer?.handle || "").toLowerCase();
+      const memberMatch = (c.members || []).some((m) => (m.nickname || "").toLowerCase().includes(q));
+      return title.includes(q) || handle.includes(q) || memberMatch || previewText(c.lastMessage).toLowerCase().includes(q);
     });
     if (!filteredConvs.length) {
       chatList.innerHTML = `<div class="list-empty">${escapeHtml(I18N.t("noChats"))}</div>`;
     }
     for (const c of filteredConvs) {
-      const p = c.peer || { id: c.id, nickname: c.title || "Chat" };
+      const grp = isGroupConv(c);
+      const p = c.peer || { id: c.id, nickname: c.title || "Group" };
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "conv-item" + (c.id === activeConvId ? " active" : "");
       const isTyping = typingPeers.has(c.id);
-      const prev = isTyping ? I18N.t("typing") : (previewText(c.lastMessage) || (p.bio || "@" + p.handle));
-      const tpBadge = c.lastMessage?.transport === "p2p" ? "⚡ " : "";
+      let prev = "";
+      if (isTyping) {
+        prev = I18N.t("typing");
+      } else if (c.lastMessage) {
+        const senderPrefix = grp && c.lastMessage.senderId !== me?.id
+          ? (lookupPerson(c, c.lastMessage.senderId).nickname + ": ")
+          : "";
+        prev = senderPrefix + previewText(c.lastMessage);
+      } else if (grp) {
+        prev = `${(c.members || []).length} ${I18N.t("membersCount")}`;
+      } else {
+        prev = p.bio || "@" + p.handle;
+      }
+      const tpBadge = c.p2pOnly ? "🛡️ " : (c.lastMessage?.transport === "p2p" ? "⚡ " : "");
       btn.innerHTML = `
         <div class="avatar md"></div>
         <div class="conv-body">
           <div class="conv-top">
             <div class="conv-title-wrap">
-              <span class="conv-name">${escapeHtml(p.nickname)}</span>
-              ${p.isDemo ? '<span class="demo-tag">Demo</span>' : ""}
+              <span class="conv-name">${escapeHtml(convTitle(c))}</span>
+              ${grp ? `<span class="group-tag">${(c.members || []).length}</span>` : ""}
+              ${!grp && p.isDemo ? '<span class="demo-tag">Demo</span>' : ""}
+              ${c.p2pOnly ? '<span class="p2ponly-tag">P2P</span>' : ""}
             </div>
             <span class="conv-time">${fmtClock(c.lastMessage?.createdAt || c.updatedAt)}</span>
           </div>
@@ -903,7 +1183,7 @@
             ${c.unreadCount > 0 ? `<span class="badge">${c.unreadCount}</span>` : ""}
           </div>
         </div>`;
-      renderAvatar(btn.querySelector(".avatar"), p, true);
+      renderConvAvatar(btn.querySelector(".avatar"), c, true);
       btn.addEventListener("click", () => openConversation(c.id));
       chatList.appendChild(btn);
     }
@@ -979,11 +1259,50 @@
     }
   }
 
+  function paintActiveHeader(conv) {
+    if (!conv) return;
+    const grp = isGroupConv(conv);
+    activePeer = grp ? null : (conv.peer || null);
+    renderConvAvatar($("peer-avatar"), conv, true);
+    $("peer-name").textContent = convTitle(conv);
+    $("peer-demo-tag").hidden = grp || !activePeer?.isDemo;
+    $("peer-group-tag").hidden = !grp;
+    $("peer-p2ponly-tag").hidden = !conv.p2pOnly;
+    $("btn-group-info").hidden = !grp;
+    $("btn-call-audio").hidden = grp;
+    $("btn-call-video").hidden = grp;
+    updateHeaderStatus();
+    updateHeaderTransport();
+    updateP2POnlyBanner();
+  }
+
+  function updateP2POnlyBanner() {
+    const conv = activeConv();
+    const el = $("p2p-only-banner");
+    const txt = $("p2p-only-banner-text");
+    if (!conv || !conv.p2pOnly) {
+      el.hidden = true;
+      return;
+    }
+    const recips = convRecipients(conv).filter((r) => !r.isDemo);
+    const directCount = recips.filter((r) => P2P.isDirect(r.id)).length;
+    const allLive = recips.length > 0 && directCount === recips.length;
+    el.classList.toggle("live", allLive);
+    if (isGroupConv(conv)) {
+      txt.textContent = allLive
+        ? `${I18N.t("p2pOnlyBannerLive")} (${directCount}/${recips.length} P2P)`
+        : `${I18N.t("p2pOnlyBannerWait")} (${directCount}/${recips.length} P2P)`;
+    } else {
+      txt.textContent = allLive ? I18N.t("p2pOnlyBannerLive") : I18N.t("p2pOnlyBannerWait");
+    }
+    el.hidden = false;
+  }
+
   async function openConversation(convId) {
     const conv = conversations.find((c) => c.id === convId);
-    if (!conv || !conv.peer) return;
+    if (!conv) return;
     activeConvId = conv.id;
-    activePeer = conv.peer;
+    activePeer = isGroupConv(conv) ? null : (conv.peer || null);
     clearComposerContext();
     hideAISparkBar();
     setEmojiOpen(false);
@@ -992,21 +1311,15 @@
     $("active-chat").hidden = false;
     $("app-view").classList.add("in-chat");
 
-    renderAvatar($("peer-avatar"), activePeer, true);
-    $("peer-name").textContent = activePeer.nickname;
-    $("peer-demo-tag").hidden = !activePeer.isDemo;
-    updateHeaderStatus();
-    updateHeaderTransport();
+    paintActiveHeader(conv);
 
     // Ask notification permission softly once user opens a chat
     if ("Notification" in window && Notification.permission === "default") {
       Notification.requestPermission().catch(() => {});
     }
 
-    // Attempt Direct P2P WebRTC connection when chatting with an online non-demo peer!
-    if (!activePeer.isDemo && activePeer.online) {
-      P2P.ensureConnection(activePeer.id, activeConvId);
-    }
+    // Attempt Direct P2P WebRTC connection(s) with online non-demo peer(s)!
+    ensureP2PForConv(conv);
 
     // Load relay messages from server + direct P2P messages from IndexedDB, merge & decrypt!
     try {
@@ -1021,7 +1334,7 @@
       }
       const merged = [...byId.values()].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
       for (const m of merged) {
-        m.payload = await decryptEnvelope(m, activePeer.publicKeyJwk);
+        m.payload = await decryptEnvelope(m, conv);
       }
       messagesByConv.set(convId, merged);
       if (merged.length) conv.lastMessage = merged[merged.length - 1];
@@ -1036,27 +1349,48 @@
 
   function markCurrentRead() {
     if (!activeConvId) return;
-    const conv = conversations.find((c) => c.id === activeConvId);
-    if (conv) conv.unreadCount = 0;
+    const conv = activeConv();
+    if (!conv) return;
+    conv.unreadCount = 0;
     const ts = new Date().toISOString();
-    if (activePeer && P2P.isDirect(activePeer.id)) {
-      P2P.sendPacket(activePeer.id, { type: "read", data: { conversationId: activeConvId, readAt: ts } });
+    for (const r of convRecipients(conv)) {
+      if (!r.isDemo && P2P.isDirect(r.id)) {
+        P2P.sendPacket(r.id, { type: "read", data: { conversationId: activeConvId, readAt: ts } });
+      }
     }
-    api(`/api/conversations/${encodeURIComponent(activeConvId)}/read`, { method: "POST" }).catch(() => {});
+    if (!conv.p2pOnly) {
+      api(`/api/conversations/${encodeURIComponent(activeConvId)}/read`, { method: "POST" }).catch(() => {});
+    }
   }
 
   $("btn-back").addEventListener("click", () => {
     $("app-view").classList.remove("in-chat");
   });
 
+  $("btn-header-info").addEventListener("click", () => {
+    const conv = activeConv();
+    if (!conv) return;
+    if (isGroupConv(conv)) openGroupInfoModal();
+    else openSecurityModal();
+  });
+
   function updateHeaderStatus() {
-    if (!activePeer) return;
+    const conv = activeConv();
+    if (!conv) return;
     const el = $("peer-status");
     if (typingPeers.has(activeConvId)) {
       el.textContent = I18N.t("typing");
       el.className = "peer-status online";
       return;
     }
+    if (isGroupConv(conv)) {
+      const total = (conv.members || []).length;
+      const online = (conv.members || []).filter((m) => m.id === me?.id || m.online || m.isDemo).length;
+      el.textContent = `${total} ${I18N.t("membersCount")} · ${online} ${I18N.t("onlineCount")}`;
+      el.className = "peer-status" + (online > 1 ? " online" : "");
+      return;
+    }
+    if (!activePeer) return;
     if (activePeer.isDemo) {
       el.textContent = activePeer.bio || I18N.t("demoMode");
       el.className = "peer-status online";
@@ -1074,10 +1408,30 @@
   }
 
   function updateHeaderTransport() {
-    if (!activePeer) return;
+    const conv = activeConv();
+    if (!conv) return;
     const pill = $("btn-transport-pill");
     const lbl = $("tp-label");
-    if (activePeer.isDemo) {
+    if (isGroupConv(conv)) {
+      const recips = convRecipients(conv).filter((r) => !r.isDemo);
+      const directCount = recips.filter((r) => P2P.isDirect(r.id)).length;
+      if (conv.p2pOnly) {
+        pill.className = directCount > 0 && directCount === recips.length ? "transport-pill direct" : "transport-pill p2ponly";
+        lbl.textContent = `🛡️ ${I18N.t("p2pOnly")} (${directCount}/${recips.length})`;
+      } else if (recips.length > 0 && directCount === recips.length) {
+        pill.className = "transport-pill direct";
+        lbl.textContent = `⚡ ${I18N.t("p2pDirect")} (${directCount}/${recips.length})`;
+      } else if (directCount > 0) {
+        pill.className = "transport-pill direct";
+        lbl.textContent = `⚡ ${directCount}/${recips.length} P2P`;
+      } else {
+        pill.className = "transport-pill relay";
+        lbl.textContent = I18N.t("relayMode");
+      }
+      return;
+    }
+    if (!activePeer) return;
+    if (activePeer.isDemo && !conv.p2pOnly) {
       pill.className = "transport-pill demo";
       lbl.textContent = I18N.t("demoMode");
       return;
@@ -1085,7 +1439,10 @@
     const st = P2P.getState(activePeer.id);
     if (st === "direct") {
       pill.className = "transport-pill direct";
-      lbl.textContent = "⚡ " + I18N.t("p2pDirect");
+      lbl.textContent = conv.p2pOnly ? `🛡️⚡ ${I18N.t("p2pOnly")}` : ("⚡ " + I18N.t("p2pDirect"));
+    } else if (conv.p2pOnly) {
+      pill.className = "transport-pill p2ponly";
+      lbl.textContent = "🛡️ " + I18N.t("p2pOnly");
     } else if (st === "connecting" && activePeer.online) {
       pill.className = "transport-pill connecting";
       lbl.textContent = I18N.t("p2pConnecting");
@@ -1095,10 +1452,202 @@
     }
   }
 
+  // --- Per-Member Delivery Status Visualization (Server → User Device → Seen) ---
+  function normalizeMessageReceipts(msg, conv) {
+    const recips = convRecipients(conv);
+    const byUid = new Map();
+    for (const r of (msg.receipts || [])) byUid.set(r.userId, r);
+    const out = [];
+    for (const m of recips) {
+      const existing = byUid.get(m.id);
+      if (existing) {
+        out.push(existing);
+      } else {
+        out.push({
+          userId: m.id,
+          nickname: m.nickname,
+          hasPhoto: !!m.hasPhoto,
+          photoUpdatedAt: m.photoUpdatedAt || "",
+          serverAt: msg.transport === "relay" ? msg.createdAt : "",
+          deliveredAt: "",
+          deliveredVia: "",
+          seenAt: "",
+        });
+      }
+    }
+    return out;
+  }
+
+  function receiptStage(r) {
+    if (r.seenAt) return "seen";
+    if (r.deliveredAt) return "device";
+    if (r.serverAt) return "server";
+    return "queued";
+  }
+
+  function buildDeliveryVisualization(msg, conv) {
+    const receipts = normalizeMessageReceipts(msg, conv);
+    if (!receipts.length) return null;
+
+    const wrap = document.createElement("div");
+    const isExpanded = expandedDeliveryMsgIds.has(msg.id);
+    wrap.className = "delivery-wrap" + (isExpanded ? " expanded" : "");
+
+    // Compact Mini-Avatar Ring Strip
+    const strip = document.createElement("button");
+    strip.type = "button";
+    strip.className = "delivery-strip";
+    strip.title = I18N.t("deliveryTitle");
+
+    const avatars = document.createElement("div");
+    avatars.className = "deliv-avatars";
+
+    let seenCount = 0;
+    let deviceCount = 0;
+    let serverCount = 0;
+    let queuedCount = 0;
+
+    for (const r of receipts) {
+      const st = receiptStage(r);
+      if (st === "seen") seenCount++;
+      else if (st === "device") deviceCount++;
+      else if (st === "server") serverCount++;
+      else queuedCount++;
+
+      const chip = document.createElement("span");
+      chip.className = `deliv-chip stage-${st}`;
+      chip.style.background = avatarBg(r.userId || r.nickname);
+      const badgeChar = st === "seen" ? "✓✓"
+        : st === "device" ? (r.deliveredVia === "p2p" ? "⚡" : "📱")
+        : st === "server" ? "☁"
+        : "⏳";
+      const stageLabel = st === "seen" ? `${I18N.t("stageSeen")} ${fmtClock(r.seenAt)}`
+        : st === "device" ? `${I18N.t("stageDevice")} (${r.deliveredVia === "p2p" ? "P2P" : "Relay"}) ${fmtClock(r.deliveredAt)}`
+        : st === "server" ? `${I18N.t("stageServer")} ${fmtClock(r.serverAt)}`
+        : I18N.t("stageQueued");
+      chip.title = `${r.nickname}: ${stageLabel}`;
+
+      if (r.hasPhoto) {
+        const img = document.createElement("img");
+        const v = r.photoUpdatedAt ? `?v=${encodeURIComponent(r.photoUpdatedAt)}` : "";
+        img.src = `/api/photos/${encodeURIComponent(r.userId)}${v}`;
+        img.alt = r.nickname || "";
+        chip.appendChild(img);
+      } else {
+        chip.textContent = initials(r.nickname);
+      }
+      const bdg = document.createElement("span");
+      bdg.className = "deliv-badge";
+      bdg.textContent = badgeChar;
+      chip.appendChild(bdg);
+      avatars.appendChild(chip);
+    }
+
+    const total = receipts.length;
+    const parts = [];
+    if (seenCount === total) parts.push(`${seenCount}/${total} ${I18N.t("stageSeen").toLowerCase()} ✓✓`);
+    else {
+      if (seenCount) parts.push(`${seenCount} ${I18N.t("stageSeen").toLowerCase()}`);
+      if (deviceCount) parts.push(`${deviceCount} ${I18N.t("stageDevice").toLowerCase()}`);
+      if (serverCount) parts.push(`${serverCount} ${I18N.t("stageServer").toLowerCase()}`);
+      if (queuedCount) parts.push(`⏳ ${queuedCount} P2P`);
+    }
+
+    const summary = document.createElement("span");
+    summary.className = "deliv-summary";
+    summary.innerHTML = `<span>${escapeHtml(parts.join(" · "))}</span><span class="chev">▾</span>`;
+
+    strip.append(avatars, summary);
+    strip.addEventListener("click", () => {
+      if (expandedDeliveryMsgIds.has(msg.id)) expandedDeliveryMsgIds.delete(msg.id);
+      else expandedDeliveryMsgIds.add(msg.id);
+      renderMessages(false);
+    });
+    wrap.appendChild(strip);
+
+    // Expandable 3-Stage Per-Member Timeline Card (Server ━━━ User Device ━━━ Seen)
+    if (isExpanded) {
+      const card = document.createElement("div");
+      card.className = "delivery-card";
+      card.innerHTML = `
+        <div class="delivery-card-head">
+          <span>${escapeHtml(I18N.t("deliveryTitle"))}</span>
+          <span>${seenCount}/${total} ${escapeHtml(I18N.t("stageSeen"))}</span>
+        </div>
+      `;
+
+      for (const r of receipts) {
+        const st = receiptStage(r);
+        const row = document.createElement("div");
+        row.className = "deliv-member-row";
+
+        const viaClass = st === "queued" ? "queued" : (r.deliveredVia === "p2p" ? "p2p" : "");
+        const viaText = st === "queued"
+          ? "⏳ " + I18N.t("waitingP2P")
+          : r.deliveredVia === "p2p"
+            ? "⚡ " + I18N.t("viaP2P")
+            : r.serverAt
+              ? "☁ " + I18N.t("viaRelay")
+              : I18N.t("notYet");
+
+        const serverBypassed = !r.serverAt && (r.deliveredVia === "p2p" || conv.p2pOnly);
+        const serverDone = !!r.serverAt;
+        const deviceDone = !!r.deliveredAt;
+        const seenDone = !!r.seenAt;
+
+        const top = document.createElement("div");
+        top.className = "deliv-member-top";
+        top.innerHTML = `
+          <div class="deliv-member-who">
+            <span class="deliv-chip stage-${st}" style="width:20px;height:20px;font-size:.58rem;background:${avatarBg(r.userId || r.nickname)}">${escapeHtml(initials(r.nickname))}</span>
+            <strong>${escapeHtml(r.nickname)}</strong>
+          </div>
+          <span class="deliv-via-pill ${viaClass}">${escapeHtml(viaText)}</span>
+        `;
+        if (r.hasPhoto) {
+          const av = top.querySelector(".deliv-chip");
+          av.innerHTML = `<img src="/api/photos/${encodeURIComponent(r.userId)}${r.photoUpdatedAt ? `?v=${encodeURIComponent(r.photoUpdatedAt)}` : ""}" alt="" />`;
+        }
+
+        const stepper = document.createElement("div");
+        stepper.className = "deliv-stepper";
+        stepper.innerHTML = `
+          <div class="deliv-step ${serverBypassed ? "bypassed" : (serverDone ? "done" : "")}">
+            <span class="deliv-step-ico">${serverBypassed ? "🛡️" : "☁️"}</span>
+            <span class="deliv-step-lbl">${escapeHtml(I18N.t("stageServer"))}</span>
+            <span class="deliv-step-time">${serverBypassed ? "Bypassed" : (serverDone ? fmtClock(r.serverAt) : "—")}</span>
+          </div>
+          <div class="deliv-line ${deviceDone ? "done" : ""}"></div>
+          <div class="deliv-step ${deviceDone ? "done" : ""}">
+            <span class="deliv-step-ico">${r.deliveredVia === "p2p" ? "⚡" : "📱"}</span>
+            <span class="deliv-step-lbl">${escapeHtml(I18N.t("stageDevice"))}</span>
+            <span class="deliv-step-time">${deviceDone ? fmtClock(r.deliveredAt) : (st === "queued" ? "Queued" : "—")}</span>
+          </div>
+          <div class="deliv-line ${seenDone ? "done" : ""}"></div>
+          <div class="deliv-step ${seenDone ? "done seen" : ""}">
+            <span class="deliv-step-ico">👁️</span>
+            <span class="deliv-step-lbl">${escapeHtml(I18N.t("stageSeen"))}</span>
+            <span class="deliv-step-time">${seenDone ? fmtClock(r.seenAt) : "—"}</span>
+          </div>
+        `;
+
+        row.append(top, stepper);
+        card.appendChild(row);
+      }
+
+      wrap.appendChild(card);
+    }
+
+    return wrap;
+  }
+
   // --- Rendering Messages ---
   function renderMessages(scrollBottom) {
     const listEl = $("messages-list");
     listEl.innerHTML = "";
+    const conv = activeConv();
+    if (!conv) return;
+    const grp = isGroupConv(conv);
     const msgs = messagesByConv.get(activeConvId) || [];
     const readCutoff = peerReadAt.get(activeConvId);
     let lastDay = "";
@@ -1178,16 +1727,27 @@
       if (m.deleted) {
         bubble.textContent = I18N.t("deletedMessage");
       } else {
+        // Group incoming sender label
+        if (grp && !mine) {
+          const who = lookupPerson(conv, m.senderId);
+          const sn = document.createElement("div");
+          sn.className = "msg-sender-name";
+          sn.style.color = senderColor(m.senderId);
+          sn.textContent = m.senderName || who.nickname;
+          bubble.appendChild(sn);
+        }
+
         const p = m.payload || { kind: m.kind, text: "" };
         // Reply quote
         const replyId = p.replyTo || m.replyTo;
         if (replyId) {
           const ref = msgs.find((x) => x.id === replyId);
           if (ref) {
+            const refAuthor = ref.senderId === me.id ? me.nickname : lookupPerson(conv, ref.senderId).nickname;
             const q = document.createElement("button");
             q.type = "button";
             q.className = "msg-reply-quote";
-            q.innerHTML = `<strong>${escapeHtml(ref.senderId === me.id ? me.nickname : activePeer.nickname)}</strong><span>${escapeHtml(previewText(ref))}</span>`;
+            q.innerHTML = `<strong>${escapeHtml(refAuthor)}</strong><span>${escapeHtml(previewText(ref))}</span>`;
             q.addEventListener("click", () => jumpToMessage(ref.id));
             bubble.appendChild(q);
           }
@@ -1198,7 +1758,7 @@
           img.className = "msg-img";
           img.alt = p.caption || p.fileName || "Photo";
           bubble.appendChild(img);
-          resolveMediaUrl(m, activePeer.publicKeyJwk).then((url) => {
+          resolveMediaUrl(m, conv).then((url) => {
             if (!url) return;
             img.src = url;
             img.addEventListener("click", () => openLightbox(url, p.fileName || "photo.png"));
@@ -1215,7 +1775,7 @@
           vid.controls = true;
           vid.playsInline = true;
           bubble.appendChild(vid);
-          resolveMediaUrl(m, activePeer.publicKeyJwk).then((url) => {
+          resolveMediaUrl(m, conv).then((url) => {
             if (url) vid.src = url;
           });
           if (p.caption) {
@@ -1225,9 +1785,9 @@
             bubble.appendChild(cap);
           }
         } else if (p.kind === "voice" && m.mediaId) {
-          bubble.appendChild(buildVoicePlayer(m, p));
+          bubble.appendChild(buildVoicePlayer(m, p, conv));
         } else if (p.kind === "file" && m.mediaId) {
-          bubble.appendChild(buildFileCard(m, p));
+          bubble.appendChild(buildFileCard(m, p, conv));
         } else {
           const txt = document.createElement("div");
           txt.className = "msg-text";
@@ -1238,15 +1798,22 @@
         // Metadata footer
         const meta = document.createElement("div");
         meta.className = "msg-meta";
-        const isRead = mine && readCutoff && new Date(m.createdAt) <= new Date(readCutoff);
-        const tpIcon = m.transport === "p2p"
-          ? `<span class="msg-tp-ico" title="Sent Direct P2P (bypassed controller)">⚡</span>`
-          : `<span class="msg-tp-ico" title="Encrypted Relay">🔒</span>`;
+        const dmRec = !grp && mine ? normalizeMessageReceipts(m, conv)[0] : null;
+        const dmQueued = dmRec && receiptStage(dmRec) === "queued";
+        const isRead = mine && (
+          (dmRec && !!dmRec.seenAt) ||
+          (!grp && readCutoff && new Date(m.createdAt) <= new Date(readCutoff))
+        );
+        const tpIcon = dmQueued
+          ? `<span class="msg-tp-ico" title="Queued locally — waiting for peer P2P">⏳</span>`
+          : m.transport === "p2p"
+            ? `<span class="msg-tp-ico" title="Sent Direct P2P (bypassed controller)">⚡</span>`
+            : `<span class="msg-tp-ico" title="Encrypted Relay">🔒</span>`;
         meta.innerHTML = `
           ${m.editedAt ? `<span>${escapeHtml(I18N.t("edited"))}</span>` : ""}
           <span>${fmtClock(m.createdAt)}</span>
           ${tpIcon}
-          ${mine ? `<span class="msg-ticks ${isRead ? "read" : ""}">${isRead ? "✓✓" : "✓"}</span>` : ""}
+          ${mine && !grp ? `<span class="msg-ticks ${isRead ? "read" : ""}">${dmQueued ? "⏳" : (isRead ? "✓✓" : (dmRec?.deliveredAt ? "✓✓" : "✓"))}</span>` : ""}
         `;
         bubble.appendChild(meta);
       }
@@ -1268,13 +1835,19 @@
         row.appendChild(rWrap);
       }
 
+      // Per-member delivery status visualization under outgoing group messages & P2P-Only chats!
+      if (mine && !m.deleted && (grp || conv.p2pOnly)) {
+        const deliv = buildDeliveryVisualization(m, conv);
+        if (deliv) row.appendChild(deliv);
+      }
+
       listEl.appendChild(row);
     }
 
     if (scrollBottom) scrollToBottom();
   }
 
-  function buildVoicePlayer(msg, p) {
+  function buildVoicePlayer(msg, p, conv) {
     const wrap = document.createElement("div");
     const player = document.createElement("div");
     player.className = "voice-player";
@@ -1319,7 +1892,7 @@
 
     playBtn.addEventListener("click", async () => {
       if (!loaded) {
-        const url = await resolveMediaUrl(msg, activePeer.publicKeyJwk);
+        const url = await resolveMediaUrl(msg, conv);
         if (!url) return;
         audio.src = url;
         loaded = true;
@@ -1366,7 +1939,7 @@
         tBtn.disabled = true;
         tBtn.textContent = I18N.t("transcribing");
         try {
-          const url = await resolveMediaUrl(msg, activePeer.publicKeyJwk);
+          const url = await resolveMediaUrl(msg, conv);
           const blob = await fetch(url).then((r) => r.blob());
           const fd = new FormData();
           fd.append("file", blob, "voice.webm");
@@ -1385,7 +1958,7 @@
     return wrap;
   }
 
-  function buildFileCard(msg, p) {
+  function buildFileCard(msg, p, conv) {
     const wrap = document.createElement("div");
     const card = document.createElement("div");
     card.className = "msg-file-card";
@@ -1399,7 +1972,7 @@
       <button type="button" class="btn ghost" style="padding:6px 10px;font-size:.78rem">⬇</button>
     `;
     card.querySelector("button").addEventListener("click", async () => {
-      const url = await resolveMediaUrl(msg, activePeer.publicKeyJwk);
+      const url = await resolveMediaUrl(msg, conv);
       if (!url) return;
       const a = document.createElement("a");
       a.href = url;
@@ -1437,61 +2010,46 @@
     $("lightbox-dialog").showModal();
   }
 
-  // --- Sending Messages (P2P Direct first, Encrypted Relay fallback!) ---
+  // --- Sending Messages (Strict P2P-Only when relay is disabled; otherwise Direct P2P first, Encrypted Relay fallback!) ---
   async function sendEncryptedPayload(payload, mediaBlob = null) {
-    if (!activeConvId || !activePeer) return;
-    if (!activePeer.publicKeyJwk) {
-      showToast("Waiting for contact's E2EE public key (they need to sign in once).");
+    const conv = activeConv();
+    if (!conv) return;
+    const key = await getConversationKey(conv);
+    if (!key) {
+      showToast("Waiting for E2EE encryption key.");
       return;
     }
 
-    const key = await CRYPTO.deriveConversationKey(myPrivKey, activePeer.publicKeyJwk, activeConvId);
-    const useDirectP2P = !activePeer.isDemo && P2P.isDirect(activePeer.id);
-
+    const recips = convRecipients(conv);
     let mediaId = "";
     let mediaIv = "";
     let mediaMime = payload.mime || "";
     let mediaSize = payload.fileSize || 0;
+    let encMediaBytes = null;
 
     if (mediaBlob) {
       const plainBuf = await mediaBlob.arrayBuffer();
       mediaSize = plainBuf.byteLength;
       payload.fileSize = mediaSize;
-      const encMedia = await CRYPTO.encryptMedia(key, activeConvId, plainBuf);
+      const encMedia = await CRYPTO.encryptMedia(key, conv.id, plainBuf);
       mediaIv = encMedia.iv;
-
-      if (useDirectP2P) {
-        // Bypass Go controller completely! Send encrypted media chunks directly via WebRTC DataChannel.
-        mediaId = newClientId();
-        await DB.saveMedia(mediaId, mediaBlob, mediaMime).catch(() => {});
-        const ok = await P2P.sendMediaBlob(activePeer.id, mediaId, encMedia.bytes);
-        if (!ok) {
-          // Fallback to relay upload if DataChannel dropped mid-transfer
-          const up = await api(`/api/conversations/${encodeURIComponent(activeConvId)}/media`, {
-            method: "POST",
-            headers: { "Content-Type": "application/octet-stream" },
-            body: encMedia.bytes,
-          });
-          mediaId = up.mediaId;
-          await DB.saveMedia(mediaId, mediaBlob, mediaMime).catch(() => {});
-        }
-      } else {
-        const up = await api(`/api/conversations/${encodeURIComponent(activeConvId)}/media`, {
-          method: "POST",
-          headers: { "Content-Type": "application/octet-stream" },
-          body: encMedia.bytes,
-        });
-        mediaId = up.mediaId;
-        await DB.saveMedia(mediaId, mediaBlob, mediaMime).catch(() => {});
-      }
+      encMediaBytes = encMedia.bytes;
     }
 
-    const { iv, ciphertext } = await CRYPTO.encryptJSON(key, activeConvId, payload);
+    const { iv, ciphertext } = await CRYPTO.encryptJSON(key, conv.id, payload);
+    const nowIso = new Date().toISOString();
 
-    if (useDirectP2P) {
+    // --- MODE 1: Server Relay Disabled (Strict P2P-Only!) ---
+    // Never upload media or post messages to the server; deliver P2P immediately to connected peers
+    // and queue locally in IndexedDB outbox for offline peers until they become available over P2P!
+    if (conv.p2pOnly) {
+      if (encMediaBytes) {
+        mediaId = newClientId();
+        await DB.saveMedia(mediaId, mediaBlob, mediaMime).catch(() => {});
+      }
       const msg = {
         id: newClientId(),
-        conversationId: activeConvId,
+        conversationId: conv.id,
         senderId: me.id,
         senderName: me.nickname,
         e2ee: true,
@@ -1504,19 +2062,123 @@
         mediaSize,
         replyTo: payload.replyTo || "",
         transport: "p2p",
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
         reactions: [],
+        receipts: recips.map((r) => ({
+          userId: r.id,
+          nickname: r.nickname,
+          hasPhoto: !!r.hasPhoto,
+          photoUpdatedAt: r.photoUpdatedAt || "",
+          serverAt: "",
+          deliveredAt: "",
+          deliveredVia: "",
+          seenAt: "",
+        })),
         payload,
       };
-      if (P2P.sendPacket(activePeer.id, { type: "msg", data: stripTransient(msg) })) {
+
+      let queuedCount = 0;
+      for (const r of recips) {
+        let sentDirect = false;
+        if (!r.isDemo && P2P.isDirect(r.id)) {
+          let mediaOk = true;
+          if (encMediaBytes) {
+            mediaOk = await P2P.sendMediaBlob(r.id, mediaId, encMediaBytes);
+          }
+          if (mediaOk && P2P.sendPacket(r.id, { type: "msg", data: stripTransient(msg) })) {
+            sentDirect = true;
+            const rec = msg.receipts.find((x) => x.userId === r.id);
+            if (rec) {
+              rec.deliveredAt = new Date().toISOString();
+              rec.deliveredVia = "p2p";
+            }
+          }
+        }
+        if (!sentDirect) {
+          queuedCount++;
+          await DB.enqueueP2POutbox(r.id, conv.id, stripTransient(msg), encMediaBytes).catch(() => {});
+          if (!r.isDemo && r.online) P2P.ensureConnection(r.id, conv.id);
+        }
+      }
+      await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
+      await ingestIncomingMessage(msg, true);
+      if (queuedCount > 0) {
+        showToast(`🛡️ Queued locally for P2P delivery (${queuedCount} peer${queuedCount > 1 ? "s" : ""} unavailable)`);
+      }
+      return;
+    }
+
+    // --- MODE 2: Standard Mode (Direct P2P when all recipients are linked, otherwise Encrypted Relay) ---
+    const allDirect = recips.length > 0 && recips.every((r) => !r.isDemo && P2P.isDirect(r.id));
+    if (allDirect) {
+      if (encMediaBytes) {
+        mediaId = newClientId();
+        await DB.saveMedia(mediaId, mediaBlob, mediaMime).catch(() => {});
+      }
+      const msg = {
+        id: newClientId(),
+        conversationId: conv.id,
+        senderId: me.id,
+        senderName: me.nickname,
+        e2ee: true,
+        iv,
+        ciphertext,
+        kind: payload.kind || "text",
+        mediaId,
+        mediaIv,
+        mediaMime,
+        mediaSize,
+        replyTo: payload.replyTo || "",
+        transport: "p2p",
+        createdAt: nowIso,
+        reactions: [],
+        receipts: recips.map((r) => ({
+          userId: r.id,
+          nickname: r.nickname,
+          hasPhoto: !!r.hasPhoto,
+          photoUpdatedAt: r.photoUpdatedAt || "",
+          serverAt: "",
+          deliveredAt: "",
+          deliveredVia: "",
+          seenAt: "",
+        })),
+        payload,
+      };
+      let okAll = true;
+      for (const r of recips) {
+        if (encMediaBytes) {
+          const okM = await P2P.sendMediaBlob(r.id, mediaId, encMediaBytes);
+          if (!okM) { okAll = false; break; }
+        }
+        if (!P2P.sendPacket(r.id, { type: "msg", data: stripTransient(msg) })) {
+          okAll = false;
+          break;
+        }
+        const rec = msg.receipts.find((x) => x.userId === r.id);
+        if (rec) {
+          rec.deliveredAt = new Date().toISOString();
+          rec.deliveredVia = "p2p";
+        }
+      }
+      if (okAll) {
         await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
         await ingestIncomingMessage(msg, true);
         return;
       }
     }
 
-    // Encrypted relay fallback (or chatting with virtual Go Demo user)
-    const res = await api(`/api/conversations/${encodeURIComponent(activeConvId)}/messages`, {
+    // Encrypted Relay fallback (for offline peers, @nova Demo, or mixed online/offline Groups)
+    if (encMediaBytes) {
+      const up = await api(`/api/conversations/${encodeURIComponent(conv.id)}/media`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: encMediaBytes,
+      });
+      mediaId = up.mediaId;
+      await DB.saveMedia(mediaId, mediaBlob, mediaMime).catch(() => {});
+    }
+
+    const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/messages`, {
       method: "POST",
       body: JSON.stringify({
         e2ee: true,
@@ -1538,7 +2200,7 @@
   async function submitTextComposer() {
     const input = $("msg-input");
     const text = input.value.trim();
-    if (!text || !activeConvId || !activePeer) return;
+    if (!text || !activeConv()) return;
     input.value = "";
     autoResizeInput();
     updateSendButtonMode();
@@ -1565,29 +2227,33 @@
   }
 
   async function saveEdit(msg, newText) {
+    const conv = activeConv();
+    if (!conv) return;
     try {
-      const key = await CRYPTO.deriveConversationKey(myPrivKey, activePeer.publicKeyJwk, activeConvId);
+      const key = await getConversationKey(conv);
       const nextPayload = Object.assign({}, msg.payload || { kind: "text" }, { text: newText });
-      const { iv, ciphertext } = await CRYPTO.encryptJSON(key, activeConvId, nextPayload);
-      if (msg.transport === "p2p") {
+      const { iv, ciphertext } = await CRYPTO.encryptJSON(key, conv.id, nextPayload);
+      if (msg.transport === "p2p" || conv.p2pOnly) {
         msg.iv = iv;
         msg.ciphertext = ciphertext;
         msg.editedAt = new Date().toISOString();
         msg.payload = nextPayload;
         await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
-        P2P.sendPacket(activePeer.id, {
-          type: "msgUpdate",
-          data: { conversationId: activeConvId, messageId: msg.id, action: "edit", iv, ciphertext, editedAt: msg.editedAt },
-        });
+        for (const r of convRecipients(conv)) {
+          P2P.sendPacket(r.id, {
+            type: "msgUpdate",
+            data: { conversationId: conv.id, messageId: msg.id, action: "edit", iv, ciphertext, editedAt: msg.editedAt },
+          });
+        }
         renderMessages(false);
         renderSidebar();
       } else {
-        const res = await api(`/api/conversations/${encodeURIComponent(activeConvId)}/messages/${encodeURIComponent(msg.id)}`, {
+        const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/messages/${encodeURIComponent(msg.id)}`, {
           method: "PATCH",
           body: JSON.stringify({ iv, ciphertext }),
         });
         res.message.payload = nextPayload;
-        const list = messagesByConv.get(activeConvId) || [];
+        const list = messagesByConv.get(conv.id) || [];
         const i = list.findIndex((x) => x.id === msg.id);
         if (i >= 0) list[i] = res.message;
         renderMessages(false);
@@ -1599,25 +2265,29 @@
   }
 
   async function deleteMessage(msg) {
+    const conv = activeConv();
+    if (!conv) return;
     try {
-      if (msg.transport === "p2p") {
+      if (msg.transport === "p2p" || conv.p2pOnly) {
         msg.deleted = true;
         msg.iv = "";
         msg.ciphertext = "";
         msg.mediaId = "";
         msg.payload = { kind: msg.kind, text: "" };
         await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
-        P2P.sendPacket(activePeer.id, {
-          type: "msgUpdate",
-          data: { conversationId: activeConvId, messageId: msg.id, action: "delete" },
-        });
+        for (const r of convRecipients(conv)) {
+          P2P.sendPacket(r.id, {
+            type: "msgUpdate",
+            data: { conversationId: conv.id, messageId: msg.id, action: "delete" },
+          });
+        }
         renderMessages(false);
         renderSidebar();
       } else {
-        const res = await api(`/api/conversations/${encodeURIComponent(activeConvId)}/messages/${encodeURIComponent(msg.id)}`, {
+        const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/messages/${encodeURIComponent(msg.id)}`, {
           method: "DELETE",
         });
-        const list = messagesByConv.get(activeConvId) || [];
+        const list = messagesByConv.get(conv.id) || [];
         const i = list.findIndex((x) => x.id === msg.id);
         if (i >= 0) list[i] = res.message;
         renderMessages(false);
@@ -1629,22 +2299,26 @@
   }
 
   async function toggleReaction(msg, emoji) {
+    const conv = activeConv();
+    if (!conv) return;
     try {
-      if (msg.transport === "p2p") {
+      if (msg.transport === "p2p" || conv.p2pOnly) {
         toggleLocalReaction(msg, emoji, true);
         await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
-        P2P.sendPacket(activePeer.id, {
-          type: "msgUpdate",
-          data: { conversationId: activeConvId, messageId: msg.id, action: "react", emoji },
-        });
+        for (const r of convRecipients(conv)) {
+          P2P.sendPacket(r.id, {
+            type: "msgUpdate",
+            data: { conversationId: conv.id, messageId: msg.id, action: "react", emoji },
+          });
+        }
         renderMessages(false);
       } else {
-        const res = await api(`/api/conversations/${encodeURIComponent(activeConvId)}/messages/${encodeURIComponent(msg.id)}/react`, {
+        const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/messages/${encodeURIComponent(msg.id)}/react`, {
           method: "POST",
           body: JSON.stringify({ emoji }),
         });
         res.message.payload = msg.payload;
-        const list = messagesByConv.get(activeConvId) || [];
+        const list = messagesByConv.get(conv.id) || [];
         const i = list.findIndex((x) => x.id === msg.id);
         if (i >= 0) list[i] = res.message;
         renderMessages(false);
@@ -1656,9 +2330,11 @@
 
   // --- Reply / Edit Context Bar ---
   function startReply(msg) {
+    const conv = activeConv();
     editingMsg = null;
     replyToMsg = msg;
-    $("ctx-title").textContent = `${I18N.t("replyingTo")} ${msg.senderId === me.id ? me.nickname : activePeer.nickname}`;
+    const author = msg.senderId === me.id ? me.nickname : lookupPerson(conv, msg.senderId).nickname;
+    $("ctx-title").textContent = `${I18N.t("replyingTo")} ${author}`;
     $("ctx-preview").textContent = previewText(msg);
     $("composer-context").hidden = false;
     $("msg-input").focus();
@@ -1703,13 +2379,20 @@
   }
 
   function sendTypingSignal(active) {
-    if (!activeConvId || !activePeer || activePeer.isDemo) return;
+    const conv = activeConv();
+    if (!conv) return;
+    if (!isGroupConv(conv) && activePeer?.isDemo) return;
     if (active === typingActive) return;
     typingActive = active;
-    if (P2P.isDirect(activePeer.id)) {
-      P2P.sendPacket(activePeer.id, { type: "typing", data: { conversationId: activeConvId, active } });
-    } else {
-      wsSend({ type: "typing", data: { conversationId: activeConvId, active } });
+    let sentP2P = false;
+    for (const r of convRecipients(conv)) {
+      if (!r.isDemo && P2P.isDirect(r.id)) {
+        P2P.sendPacket(r.id, { type: "typing", data: { conversationId: conv.id, active } });
+        sentP2P = true;
+      }
+    }
+    if (!conv.p2pOnly && (!sentP2P || isGroupConv(conv))) {
+      wsSend({ type: "typing", data: { conversationId: conv.id, active } });
     }
   }
 
@@ -1822,7 +2505,7 @@
   });
 
   async function handleFileSend(file, caption = "") {
-    if (!activeConvId || !activePeer) return;
+    if (!activeConv()) return;
     const lowerName = (file.name || "").toLowerCase();
     if (file.type === "image/gif" || lowerName.endsWith(".gif")) {
       showToast(I18N.t("errGifBlocked"));
@@ -1890,7 +2573,7 @@
   }
 
   async function startVoiceRecording() {
-    if (!activeConvId || !activePeer) return;
+    if (!activeConv()) return;
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       showToast(I18N.t("errVoiceUnsupported"));
       return;
@@ -2193,19 +2876,296 @@
     camState = null;
   }
 
+  // --- Groups: Create Group & Group Info / Members Modals ---
+  function renderMemberPickList(container, people, disabledIds = new Set()) {
+    container.innerHTML = "";
+    const eligible = people.filter((p) => !disabledIds.has(p.id));
+    if (!eligible.length) {
+      container.innerHTML = `<p class="muted small" style="padding:6px 2px">No other contacts available.</p>`;
+      return;
+    }
+    for (const p of eligible) {
+      const hasKey = !!p.publicKeyJwk;
+      const row = document.createElement("label");
+      row.className = "member-pick-row" + (hasKey ? "" : " disabled");
+      row.innerHTML = `
+        <input type="checkbox" value="${escapeHtml(p.id)}" ${hasKey ? "" : "disabled"} />
+        <div class="avatar sm"></div>
+        <div class="member-pick-meta">
+          <strong>${escapeHtml(p.nickname)}${p.isDemo ? " (Demo)" : ""}</strong>
+          <small>@${escapeHtml(p.handle)}${hasKey ? (p.online || p.isDemo ? " · Online · E2EE Ready" : " · E2EE Ready") : " · Waiting for first login"}</small>
+        </div>
+      `;
+      renderAvatar(row.querySelector(".avatar"), p, true);
+      container.appendChild(row);
+    }
+  }
+
+  $("btn-new-group").addEventListener("click", () => {
+    $("cg-title").value = "";
+    $("cg-p2p-only").checked = false;
+    showErr($("cg-error"), "");
+    renderMemberPickList($("cg-member-list"), contacts);
+    $("create-group-dialog").showModal();
+  });
+
+  $("create-group-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showErr($("cg-error"), "");
+    const title = $("cg-title").value.trim();
+    const p2pOnly = $("cg-p2p-only").checked;
+    const checkedIds = [...$("cg-member-list").querySelectorAll("input:checked")].map((i) => i.value);
+    if (!title) {
+      showErr($("cg-error"), "Please enter a group name.");
+      return;
+    }
+    if (!checkedIds.length) {
+      showErr($("cg-error"), "Select at least one contact.");
+      return;
+    }
+    try {
+      const b = crypto.getRandomValues(new Uint8Array(12));
+      const convId = "grp:" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+      const { rawBytes } = await CRYPTO.generateGroupKey(convId);
+
+      // Wrap the AES-256-GCM group key for ourselves AND every selected member!
+      const memberKeys = [];
+      const selfWrapped = await CRYPTO.wrapGroupKeyForMember(myPrivKey, myPubJwk, convId, rawBytes);
+      memberKeys.push({ userId: me.id, encryptedKey: selfWrapped.encryptedKey, iv: selfWrapped.iv });
+
+      for (const uid of checkedIds) {
+        const c = findContact(uid);
+        if (!c?.publicKeyJwk) continue;
+        const wrapped = await CRYPTO.wrapGroupKeyForMember(myPrivKey, c.publicKeyJwk, convId, rawBytes);
+        memberKeys.push({ userId: uid, encryptedKey: wrapped.encryptedKey, iv: wrapped.iv });
+      }
+
+      const res = await api("/api/conversations/group", {
+        method: "POST",
+        body: JSON.stringify({ id: convId, title, p2pOnly, members: memberKeys }),
+      });
+      const conv = res.conversation;
+      const idx = conversations.findIndex((c) => c.id === conv.id);
+      if (idx >= 0) conversations[idx] = conv;
+      else conversations.unshift(conv);
+      $("create-group-dialog").close();
+      sideTab = "chats";
+      document.querySelector('[data-side-tab="chats"]').click();
+      await openConversation(conv.id);
+    } catch (err) {
+      showErr($("cg-error"), err.message);
+    }
+  });
+
+  $("btn-group-info").addEventListener("click", openGroupInfoModal);
+
+  function openGroupInfoModal() {
+    const conv = activeConv();
+    if (!conv || !isGroupConv(conv)) return;
+    renderGroupInfoModal(conv);
+    $("group-info-dialog").showModal();
+  }
+
+  function renderGroupInfoModal(conv) {
+    showErr($("gi-error"), "");
+    $("gi-title-input").value = conv.title || "";
+    $("gi-p2p-only").checked = !!conv.p2pOnly;
+
+    const list = $("gi-members-list");
+    list.innerHTML = "";
+    const existingIds = new Set();
+    const myMember = (conv.members || []).find((m) => m.id === me.id);
+    const amAdmin = myMember?.role === "admin";
+
+    for (const m of (conv.members || [])) {
+      existingIds.add(m.id);
+      const row = document.createElement("div");
+      row.className = "gi-member-row";
+      const isMe = m.id === me.id;
+      const isDirect = !isMe && !m.isDemo && P2P.isDirect(m.id);
+      row.innerHTML = `
+        <div class="avatar sm"></div>
+        <div class="member-pick-meta">
+          <strong>${escapeHtml(m.nickname)}${isMe ? " (You)" : ""}</strong>
+          <small>@${escapeHtml(m.handle)}${m.online || m.isDemo || isMe ? " · Online" : " · Offline"}</small>
+        </div>
+        <div class="gi-member-badges">
+          ${m.role === "admin" ? `<span class="group-tag">${escapeHtml(I18N.t("groupAdmin"))}</span>` : ""}
+          ${isDirect ? `<span class="pill pill-p2p" style="padding:2px 7px;font-size:.68rem">⚡ P2P</span>` : ""}
+        </div>
+      `;
+      renderAvatar(row.querySelector(".avatar"), m, true);
+      if (amAdmin && !isMe) {
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "icon-btn xs danger";
+        rm.title = I18N.t("removeMember");
+        rm.textContent = "✕";
+        rm.addEventListener("click", async () => {
+          try {
+            const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/members/${encodeURIComponent(m.id)}`, { method: "DELETE" });
+            if (res.conversation) {
+              const i = conversations.findIndex((c) => c.id === conv.id);
+              if (i >= 0) conversations[i] = res.conversation;
+              paintActiveHeader(res.conversation);
+              renderGroupInfoModal(res.conversation);
+              renderSidebar();
+            }
+          } catch (err) {
+            showErr($("gi-error"), err.message);
+          }
+        });
+        row.querySelector(".gi-member-badges").appendChild(rm);
+      }
+      list.appendChild(row);
+    }
+
+    const addable = contacts.filter((c) => !existingIds.has(c.id));
+    $("gi-add-section").hidden = addable.length === 0;
+    renderMemberPickList($("gi-add-list"), contacts, existingIds);
+  }
+
+  $("group-rename-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const conv = activeConv();
+    if (!conv || !isGroupConv(conv)) return;
+    showErr($("gi-error"), "");
+    try {
+      const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title: $("gi-title-input").value.trim() }),
+      });
+      const i = conversations.findIndex((c) => c.id === conv.id);
+      if (i >= 0) conversations[i] = res.conversation;
+      paintActiveHeader(res.conversation);
+      renderSidebar();
+      showToast("Group updated");
+    } catch (err) {
+      showErr($("gi-error"), err.message);
+    }
+  });
+
+  async function toggleConversationP2POnly(nextVal) {
+    const conv = activeConv();
+    if (!conv) return;
+    try {
+      const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ p2pOnly: !!nextVal }),
+      });
+      const i = conversations.findIndex((c) => c.id === conv.id);
+      if (i >= 0) {
+        const prevLast = conversations[i].lastMessage;
+        conversations[i] = res.conversation;
+        if (prevLast && !conversations[i].lastMessage) conversations[i].lastMessage = prevLast;
+      }
+      paintActiveHeader(conversations[i] || res.conversation);
+      renderMessages(false);
+      renderSidebar();
+      if ($("security-dialog").open) {
+        $("sec-p2p-only").checked = !!nextVal;
+        refreshSecurityStats();
+      }
+      if ($("group-info-dialog").open) {
+        $("gi-p2p-only").checked = !!nextVal;
+      }
+      showToast(nextVal ? "🛡️ Server relay disabled — P2P-Only active" : "Encrypted server relay re-enabled");
+      if (nextVal) ensureP2PForConv(conversations[i] || res.conversation);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  $("gi-p2p-only").addEventListener("change", (e) => toggleConversationP2POnly(e.target.checked));
+  $("sec-p2p-only").addEventListener("change", (e) => toggleConversationP2POnly(e.target.checked));
+
+  $("btn-gi-add").addEventListener("click", async () => {
+    const conv = activeConv();
+    if (!conv || !isGroupConv(conv)) return;
+    showErr($("gi-error"), "");
+    const checkedIds = [...$("gi-add-list").querySelectorAll("input:checked")].map((i) => i.value);
+    if (!checkedIds.length) return;
+    try {
+      // Ensure we have the raw AES-256-GCM group key unwrapped so we can wrap it for new members
+      let entry = CRYPTO.getCachedGroupKey(conv.id);
+      if (!entry && conv.myGroupKey) {
+        entry = await CRYPTO.unwrapGroupKey(myPrivKey, conv.myGroupKey, conv.id);
+      }
+      if (!entry?.rawBytes) {
+        showErr($("gi-error"), "Group key unavailable on this device.");
+        return;
+      }
+      const memberKeys = [];
+      for (const uid of checkedIds) {
+        const c = findContact(uid);
+        if (!c?.publicKeyJwk) continue;
+        const w = await CRYPTO.wrapGroupKeyForMember(myPrivKey, c.publicKeyJwk, conv.id, entry.rawBytes);
+        memberKeys.push({ userId: uid, encryptedKey: w.encryptedKey, iv: w.iv });
+      }
+      const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/members`, {
+        method: "POST",
+        body: JSON.stringify({ members: memberKeys }),
+      });
+      const i = conversations.findIndex((c) => c.id === conv.id);
+      if (i >= 0) conversations[i] = res.conversation;
+      paintActiveHeader(res.conversation);
+      renderGroupInfoModal(res.conversation);
+      renderSidebar();
+      ensureP2PForConv(res.conversation);
+      showToast(`Added ${memberKeys.length} contact${memberKeys.length > 1 ? "s" : ""} to group`);
+    } catch (err) {
+      showErr($("gi-error"), err.message);
+    }
+  });
+
+  $("btn-gi-leave").addEventListener("click", async () => {
+    const conv = activeConv();
+    if (!conv || !isGroupConv(conv)) return;
+    try {
+      await api(`/api/conversations/${encodeURIComponent(conv.id)}/members/${encodeURIComponent(me.id)}`, { method: "DELETE" });
+      $("group-info-dialog").close();
+      conversations = conversations.filter((c) => c.id !== conv.id);
+      messagesByConv.delete(conv.id);
+      activeConvId = "";
+      activePeer = null;
+      $("active-chat").hidden = true;
+      $("empty-state").hidden = false;
+      $("app-view").classList.remove("in-chat");
+      renderSidebar();
+    } catch (err) {
+      showErr($("gi-error"), err.message);
+    }
+  });
+
   // --- Security & P2P Transport Inspector Modal ---
   $("btn-transport-pill").addEventListener("click", openSecurityModal);
   $("btn-retry-p2p").addEventListener("click", async () => {
-    if (!activePeer || activePeer.isDemo) return;
-    await P2P.ensureConnection(activePeer.id, activeConvId, true);
+    const conv = activeConv();
+    if (!conv) return;
+    ensureP2PForConv(conv, true);
     showToast(I18N.t("p2pConnecting"));
     setTimeout(refreshSecurityStats, 800);
   });
 
   async function openSecurityModal() {
-    if (!activePeer) return;
+    const conv = activeConv();
+    if (!conv) return;
+    $("sec-p2p-only").checked = !!conv.p2pOnly;
     await refreshSecurityStats();
-    const sn = await CRYPTO.safetyNumber(myPubJwk, activePeer.publicKeyJwk);
+
+    let sn = "";
+    if (isGroupConv(conv)) {
+      $("sec-safety-label").textContent = I18N.t("groupSafetyNumber");
+      let entry = CRYPTO.getCachedGroupKey(conv.id);
+      if (!entry && conv.myGroupKey) {
+        entry = await CRYPTO.unwrapGroupKey(myPrivKey, conv.myGroupKey, conv.id).catch(() => null);
+      }
+      if (entry?.rawBytes) sn = await CRYPTO.groupSafetyNumber(entry.rawBytes, conv.id);
+    } else if (activePeer) {
+      $("sec-safety-label").textContent = I18N.t("safetyNumber");
+      sn = await CRYPTO.safetyNumber(myPubJwk, activePeer.publicKeyJwk);
+    }
+
     const grid = $("sec-safety-number");
     grid.innerHTML = "";
     for (const grp of sn.split(" ").filter(Boolean)) {
@@ -2217,13 +3177,36 @@
   }
 
   async function refreshSecurityStats() {
-    if (!activePeer) return;
+    const conv = activeConv();
+    if (!conv) return;
     const badge = $("sec-transport-badge");
     const desc = $("sec-transport-desc");
     const retryBtn = $("btn-retry-p2p");
     const iceGrid = $("sec-ice-grid");
 
-    if (activePeer.isDemo) {
+    if (isGroupConv(conv)) {
+      const recips = convRecipients(conv).filter((r) => !r.isDemo);
+      const directRecips = recips.filter((r) => P2P.isDirect(r.id));
+      iceGrid.hidden = true;
+      retryBtn.hidden = !recips.some((r) => r.online);
+      if (conv.p2pOnly) {
+        badge.className = "pill pill-p2p-only";
+        badge.textContent = `🛡️ ${I18N.t("p2pOnly")} · ${directRecips.length}/${recips.length} P2P`;
+        desc.textContent = I18N.t("transportP2POnly");
+      } else if (recips.length > 0 && directRecips.length === recips.length) {
+        badge.className = "pill pill-p2p";
+        badge.textContent = `⚡ ${I18N.t("p2pDirect")} (${directRecips.length}/${recips.length})`;
+        desc.textContent = I18N.t("transportBypass");
+      } else {
+        badge.className = "pill";
+        badge.textContent = `${I18N.t("relayMode")} · ${directRecips.length}/${recips.length} P2P`;
+        desc.textContent = I18N.t("transportRelay");
+      }
+      return;
+    }
+
+    if (!activePeer) return;
+    if (activePeer.isDemo && !conv.p2pOnly) {
       badge.className = "pill pill-e2ee";
       badge.textContent = I18N.t("demoMode");
       desc.textContent = I18N.t("transportDemo");
@@ -2232,12 +3215,16 @@
       return;
     }
     iceGrid.hidden = false;
-    retryBtn.hidden = !activePeer.online;
+    retryBtn.hidden = activePeer.isDemo || !activePeer.online;
     const st = await P2P.getConnectionStats(activePeer.id);
     if (st.state === "direct") {
       badge.className = "pill pill-p2p";
-      badge.textContent = "⚡ " + I18N.t("p2pDirect");
-      desc.textContent = I18N.t("transportBypass");
+      badge.textContent = conv.p2pOnly ? `🛡️⚡ ${I18N.t("p2pOnly")}` : ("⚡ " + I18N.t("p2pDirect"));
+      desc.textContent = conv.p2pOnly ? I18N.t("transportP2POnly") : I18N.t("transportBypass");
+    } else if (conv.p2pOnly) {
+      badge.className = "pill pill-p2p-only";
+      badge.textContent = "🛡️ " + I18N.t("p2pOnly");
+      desc.textContent = I18N.t("transportP2POnly");
     } else {
       badge.className = "pill";
       badge.textContent = I18N.t("relayMode");
@@ -2554,9 +3541,10 @@
   }
 
   function gatherConversationTurns(limit = 40) {
+    const conv = activeConv();
     const msgs = (messagesByConv.get(activeConvId) || []).filter((m) => !m.deleted);
     return msgs.slice(-limit).map((m) => {
-      const sender = m.senderId === me.id ? me.nickname : (activePeer?.nickname || "Contact");
+      const sender = m.senderId === me.id ? me.nickname : lookupPerson(conv, m.senderId).nickname;
       const p = m.payload || {};
       let text = "";
       if (p.kind === "voice") text = p.transcript ? `[Voice note transcript]: ${p.transcript}` : "[Voice note]";
@@ -2662,7 +3650,8 @@
   });
 
   async function triggerAICompose(forcedMode = "") {
-    if (!activeConvId || !activePeer) return;
+    const conv = activeConv();
+    if (!conv) return;
     const st = AI.loadSettings();
     if (!st.enabled) {
       openAISettingsModal();
@@ -2684,7 +3673,7 @@
         draft,
         lang: I18N.getLang(),
         selfName: me.nickname,
-        peerName: activePeer.nickname,
+        peerName: convTitle(conv),
       });
       const routeTag = res.route === "local" ? "Local" : "Controller";
       $("ai-spark-status").textContent = `✨ ${res.model || st.model} · ${(res.elapsedMs / 1000).toFixed(1)}s · ${routeTag}`;
@@ -2744,7 +3733,8 @@
   });
 
   async function runChatSummary() {
-    if (!activeConvId || !activePeer) return;
+    const conv = activeConv();
+    if (!conv) return;
     const st = AI.loadSettings();
     if (!st.enabled) {
       openAISettingsModal();
@@ -2767,7 +3757,7 @@
         turns,
         lang: I18N.getLang(),
         selfName: me.nickname,
-        peerName: activePeer.nickname,
+        peerName: convTitle(conv),
       });
       lastSummaryText = res.text || "";
       $("ai-summary-meta").innerHTML = `

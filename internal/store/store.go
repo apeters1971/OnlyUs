@@ -187,11 +187,31 @@ func (s *Store) migrate() error {
 			created_at TEXT NOT NULL,
 			PRIMARY KEY (message_id, user_id, emoji)
 		)`,
+		`CREATE TABLE IF NOT EXISTS message_receipts (
+			message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			server_at TEXT NOT NULL DEFAULT '',
+			delivered_at TEXT NOT NULL DEFAULT '',
+			delivered_via TEXT NOT NULL DEFAULT '',
+			seen_at TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (message_id, user_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_receipts_msg ON message_receipts(message_id)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
 			return fmt.Errorf("migrate: %w", err)
 		}
+	}
+	// Idempotent column migrations for E2EE group keys & P2P-only mode.
+	for _, alter := range []string{
+		`ALTER TABLE conversations ADD COLUMN p2p_only INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE conversation_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member'`,
+		`ALTER TABLE conversation_members ADD COLUMN encrypted_group_key TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE conversation_members ADD COLUMN group_key_iv TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE conversation_members ADD COLUMN group_key_sender TEXT NOT NULL DEFAULT ''`,
+	} {
+		_, _ = s.db.Exec(alter)
 	}
 	return nil
 }

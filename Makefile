@@ -24,7 +24,7 @@ test:
 	go test -v ./...
 
 build:
-	go build -o bin/mapp ./cmd/server
+	go build -o bin/directapp ./cmd/server
 
 run:
 	CONTROLLER_SECRET=$(CONTROLLER_SECRET) CLOUDFLARE_API_TOKEN=$(CLOUDFLARE_API_TOKEN) CLOUDFLARE_ACCOUNT_ID=$(CLOUDFLARE_ACCOUNT_ID) POCKETAI_URL=$(POCKETAI_URL) POCKETAI_MODEL=$(POCKETAI_MODEL) POCKETAI_API_KEY=$(POCKETAI_API_KEY) DATA_DIR=$(DATA_DIR) ADDR=$(ADDR) TLS_CERT=$(TLS_CERT) TLS_KEY=$(TLS_KEY) go run ./cmd/server $(if $(TLS_CERT),-cert $(TLS_CERT)) $(if $(TLS_KEY),-key $(TLS_KEY))

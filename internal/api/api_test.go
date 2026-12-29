@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
@@ -254,4 +256,225 @@ func TestPocketAIAssistEndpoints(t *testing.T) {
 	if sumData.Text == "" {
 		t.Fatalf("expected non-empty summary")
 	}
+}
+
+func TestGroupE2EEReceiptsAndP2POnlyMode(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	h := hub.New()
+	bot, err := demo.Ensure(st, h)
+	if err != nil {
+		t.Fatalf("ensure demo: %v", err)
+	}
+	srv := New(st, h, bot, Options{ControllerSecret: "top-secret"}, nil, nil)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Register Alice & Bob
+	newClient := func(nick, email string) (*http.Client, store.User, string, any) {
+		jar, _ := cookiejar.New(nil)
+		c := &http.Client{Jar: jar}
+		priv, pub, _ := demo.GenerateKeyPair()
+		body, _ := json.Marshal(map[string]any{
+			"nickname": nick, "email": email, "password": "password123", "publicKeyJwk": pub,
+		})
+		res, err := c.Post(ts.URL+"/api/register", "application/json", bytes.NewReader(body))
+		if err != nil || res.StatusCode != http.StatusCreated {
+			t.Fatalf("register %s failed: %v", nick, err)
+		}
+		var out struct {
+			User store.User `json:"user"`
+		}
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		res.Body.Close()
+		return c, out.User, pub, priv
+	}
+
+	aliceClient, alice, alicePub, alicePrivAny := newClient("Alice", "alice@direct.test")
+	bobClient, bob, bobPub, _ := newClient("Bob", "bob@direct.test")
+	alicePriv, _ := alicePrivAny.(*demo.Bot)
+	_ = alicePriv
+
+	// Actually generate Alice's typed ECDH key properly using demo.GenerateKeyPair directly for wrapping
+	aliceECDH, alicePub2, _ := demo.GenerateKeyPair()
+	keyPut, _ := json.Marshal(map[string]string{"publicKeyJwk": alicePub2})
+	reqKey, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/me/keys", bytes.NewReader(keyPut))
+	reqKey.Header.Set("Content-Type", "application/json")
+	resKey, err := aliceClient.Do(reqKey)
+	if err != nil || resKey.StatusCode != http.StatusOK {
+		t.Fatalf("update alice key: %v", err)
+	}
+	resKey.Body.Close()
+	_ = alicePub
+
+	// Generate 32-byte AES-256-GCM group key and wrap it for Alice, Bob, and @nova!
+	groupID := "grp:testdirectapp01"
+	groupKey := make([]byte, 32)
+	_, _ = rand.Read(groupKey)
+
+	wrapFor := func(targetPub string) (string, string) {
+		info := "grpkey:" + groupID
+		pairKey, err := demo.DeriveConversationKey(aliceECDH, targetPub, info)
+		if err != nil {
+			t.Fatalf("derive wrap key: %v", err)
+		}
+		iv, ct, err := demo.EncryptBytes(pairKey, groupKey, []byte(info))
+		if err != nil {
+			t.Fatalf("wrap group key: %v", err)
+		}
+		return base64.StdEncoding.EncodeToString(ct), iv
+	}
+
+	novaUser, err := st.DemoUser()
+	if err != nil {
+		t.Fatalf("find demo user: %v", err)
+	}
+	aliceCT, aliceIV := wrapFor(alicePub2)
+	novaCT, novaIV := wrapFor(novaUser.PublicKeyJWK)
+	bobCT, bobIV := wrapFor(bobPub)
+
+	// Create Group with Alice + Nova first
+	createBody, _ := json.Marshal(map[string]any{
+		"id":      groupID,
+		"title":   "Direct Crew",
+		"p2pOnly": false,
+		"members": []map[string]string{
+			{"userId": alice.ID, "encryptedKey": aliceCT, "iv": aliceIV},
+			{"userId": novaUser.ID, "encryptedKey": novaCT, "iv": novaIV},
+		},
+	})
+	gRes, err := aliceClient.Post(ts.URL+"/api/conversations/group", "application/json", bytes.NewReader(createBody))
+	if err != nil || gRes.StatusCode != http.StatusCreated {
+		t.Fatalf("create group failed: %v status=%d", err, gRes.StatusCode)
+	}
+	gRes.Body.Close()
+
+	// Add Bob to the existing group!
+	addBody, _ := json.Marshal(map[string]any{
+		"members": []map[string]string{
+			{"userId": bob.ID, "encryptedKey": bobCT, "iv": bobIV},
+		},
+	})
+	aRes, err := aliceClient.Post(ts.URL+"/api/conversations/"+groupID+"/members", "application/json", bytes.NewReader(addBody))
+	if err != nil || aRes.StatusCode != http.StatusOK {
+		t.Fatalf("add member failed: %v status=%d", err, aRes.StatusCode)
+	}
+	aRes.Body.Close()
+
+	// Alice posts an E2EE group message encrypted with groupKey
+	iv, ct, err := demo.EncryptJSON(groupKey, groupID, map[string]any{"kind": "text", "text": "Hello encrypted group!"})
+	if err != nil {
+		t.Fatalf("encrypt group msg: %v", err)
+	}
+	msgBody, _ := json.Marshal(map[string]any{"e2ee": true, "iv": iv, "ciphertext": ct, "kind": "text"})
+	mRes, err := aliceClient.Post(ts.URL+"/api/conversations/"+groupID+"/messages", "application/json", bytes.NewReader(msgBody))
+	if err != nil || mRes.StatusCode != http.StatusCreated {
+		t.Fatalf("post group msg failed: %v status=%d", err, mRes.StatusCode)
+	}
+	var posted struct {
+		Message store.Message `json:"message"`
+	}
+	_ = json.NewDecoder(mRes.Body).Decode(&posted)
+	mRes.Body.Close()
+
+	// Verify initial Server receipts exist for both Bob & Nova
+	if len(posted.Message.Receipts) != 2 {
+		t.Fatalf("expected 2 initial member receipts, got %d", len(posted.Message.Receipts))
+	}
+
+	// Bob reports delivered (via relay), then marks conversation seen!
+	recBody, _ := json.Marshal(map[string]string{"status": "delivered", "via": "relay"})
+	rRes, err := bobClient.Post(ts.URL+"/api/conversations/"+groupID+"/messages/"+posted.Message.ID+"/receipt", "application/json", bytes.NewReader(recBody))
+	if err != nil || rRes.StatusCode != http.StatusOK {
+		t.Fatalf("bob delivered receipt failed: %v", err)
+	}
+	rRes.Body.Close()
+
+	readRes, err := bobClient.Post(ts.URL+"/api/conversations/"+groupID+"/read", "application/json", nil)
+	if err != nil || readRes.StatusCode != http.StatusOK {
+		t.Fatalf("bob read failed: %v", err)
+	}
+	readRes.Body.Close()
+
+	// Wait briefly for @nova to unwrap the group key, mark delivered->seen, and post a group reply!
+	deadline := time.Now().Add(3 * time.Second)
+	var msgs []store.Message
+	for time.Now().Before(deadline) {
+		lRes, _ := aliceClient.Get(ts.URL + "/api/conversations/" + groupID + "/messages")
+		var out struct {
+			Messages []store.Message `json:"messages"`
+		}
+		_ = json.NewDecoder(lRes.Body).Decode(&out)
+		lRes.Body.Close()
+		msgs = out.Messages
+		if len(msgs) >= 2 {
+			break
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	if len(msgs) < 2 {
+		t.Fatalf("expected @nova to unwrap group key and reply, got %d messages", len(msgs))
+	}
+	// Verify Alice's message now has Server + Device + Seen timestamps for BOTH Bob and Nova!
+	var bobSeen, novaSeen bool
+	for _, rc := range msgs[0].Receipts {
+		if rc.UserID == bob.ID && rc.ServerAt != nil && rc.DeliveredAt != nil && rc.SeenAt != nil {
+			bobSeen = true
+		}
+		if rc.UserID == novaUser.ID && rc.ServerAt != nil && rc.DeliveredAt != nil && rc.SeenAt != nil {
+			novaSeen = true
+		}
+	}
+	if !bobSeen || !novaSeen {
+		t.Fatalf("expected full 3-stage receipts for Bob & Nova, got: %+v", msgs[0].Receipts)
+	}
+
+	// Decrypt @nova's group reply using the shared AES-256-GCM groupKey!
+	var novaReply map[string]any
+	if err := demo.DecryptJSON(groupKey, groupID, msgs[1].IV, msgs[1].Ciphertext, &novaReply); err != nil {
+		t.Fatalf("failed to decrypt @nova group reply with groupKey: %v", err)
+	}
+	if novaReply["text"] == "" {
+		t.Fatalf("expected non-empty decrypted reply from @nova")
+	}
+
+	// --- Test Per-Chat Disable Server Relay (p2pOnly: true) ---
+	patchBody, _ := json.Marshal(map[string]any{"p2pOnly": true})
+	pReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/conversations/"+groupID, bytes.NewReader(patchBody))
+	pReq.Header.Set("Content-Type", "application/json")
+	pRes, err := aliceClient.Do(pReq)
+	if err != nil || pRes.StatusCode != http.StatusOK {
+		t.Fatalf("enable p2pOnly failed: %v", err)
+	}
+	pRes.Body.Close()
+
+	// Attempting to post a message via server relay MUST be rejected with 403 Forbidden!
+	blockedMsg, _ := aliceClient.Post(ts.URL+"/api/conversations/"+groupID+"/messages", "application/json", bytes.NewReader(msgBody))
+	if blockedMsg.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden when server relay is disabled, got %d", blockedMsg.StatusCode)
+	}
+	blockedMsg.Body.Close()
+
+	// Attempting to upload media via server relay MUST also be rejected with 403 Forbidden!
+	blockedMedia, _ := aliceClient.Post(ts.URL+"/api/conversations/"+groupID+"/media", "application/octet-stream", bytes.NewReader([]byte("secret-bytes")))
+	if blockedMedia.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for media upload when server relay is disabled, got %d", blockedMedia.StatusCode)
+	}
+	blockedMedia.Body.Close()
+
+	// Re-enabling server relay restores 201 Created!
+	patchOff, _ := json.Marshal(map[string]any{"p2pOnly": false})
+	pReq2, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/conversations/"+groupID, bytes.NewReader(patchOff))
+	pReq2.Header.Set("Content-Type", "application/json")
+	pRes2, _ := aliceClient.Do(pReq2)
+	pRes2.Body.Close()
+
+	okAgain, _ := aliceClient.Post(ts.URL+"/api/conversations/"+groupID+"/messages", "application/json", bytes.NewReader(msgBody))
+	if okAgain.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 Created after re-enabling server relay, got %d", okAgain.StatusCode)
+	}
+	okAgain.Body.Close()
 }

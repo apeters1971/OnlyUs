@@ -26,25 +26,37 @@ type Reaction struct {
 	Mine  bool   `json:"mine"`
 }
 
+type MessageReceipt struct {
+	UserID         string     `json:"userId"`
+	Nickname       string     `json:"nickname"`
+	HasPhoto       bool       `json:"hasPhoto"`
+	PhotoUpdatedAt *time.Time `json:"photoUpdatedAt,omitempty"`
+	ServerAt       *time.Time `json:"serverAt,omitempty"`
+	DeliveredAt    *time.Time `json:"deliveredAt,omitempty"`
+	DeliveredVia   string     `json:"deliveredVia,omitempty"` // "p2p" | "relay"
+	SeenAt         *time.Time `json:"seenAt,omitempty"`
+}
+
 type Message struct {
-	ID             string     `json:"id"`
-	ConversationID string     `json:"conversationId"`
-	SenderID       string     `json:"senderId"`
-	SenderName     string     `json:"senderName"`
-	E2EE           bool       `json:"e2ee"`
-	IV             string     `json:"iv"`
-	Ciphertext     string     `json:"ciphertext"`
-	Kind           string     `json:"kind"`
-	MediaID        string     `json:"mediaId,omitempty"`
-	MediaIV        string     `json:"mediaIv,omitempty"`
-	MediaMIME      string     `json:"mediaMime,omitempty"`
-	MediaSize      int64      `json:"mediaSize,omitempty"`
-	ReplyTo        string     `json:"replyTo,omitempty"`
-	EditedAt       *time.Time `json:"editedAt,omitempty"`
-	Deleted        bool       `json:"deleted,omitempty"`
-	Transport      string     `json:"transport"` // "relay" from server, "p2p" when sent direct
-	CreatedAt      time.Time  `json:"createdAt"`
-	Reactions      []Reaction `json:"reactions"`
+	ID             string           `json:"id"`
+	ConversationID string           `json:"conversationId"`
+	SenderID       string           `json:"senderId"`
+	SenderName     string           `json:"senderName"`
+	E2EE           bool             `json:"e2ee"`
+	IV             string           `json:"iv"`
+	Ciphertext     string           `json:"ciphertext"`
+	Kind           string           `json:"kind"`
+	MediaID        string           `json:"mediaId,omitempty"`
+	MediaIV        string           `json:"mediaIv,omitempty"`
+	MediaMIME      string           `json:"mediaMime,omitempty"`
+	MediaSize      int64            `json:"mediaSize,omitempty"`
+	ReplyTo        string           `json:"replyTo,omitempty"`
+	EditedAt       *time.Time       `json:"editedAt,omitempty"`
+	Deleted        bool             `json:"deleted,omitempty"`
+	Transport      string           `json:"transport"` // "relay" from server, "p2p" when sent direct
+	CreatedAt      time.Time        `json:"createdAt"`
+	Reactions      []Reaction       `json:"reactions"`
+	Receipts       []MessageReceipt `json:"receipts,omitempty"`
 }
 
 type AddMessageInput struct {
@@ -83,6 +95,7 @@ func (s *Store) AddMessage(in AddMessageInput) (Message, error) {
 		id = newID()
 	}
 	ts := now()
+	tsStr := fmtTime(ts)
 	e2ee := 0
 	if in.E2EE {
 		e2ee = 1
@@ -91,13 +104,104 @@ func (s *Store) AddMessage(in AddMessageInput) (Message, error) {
 INSERT INTO messages(id, conversation_id, sender_id, e2ee, iv, ciphertext, kind, media_id, media_iv, media_mime, media_size, reply_to, created_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		id, in.ConversationID, in.SenderID, e2ee, in.IV, in.Ciphertext, kind,
-		in.MediaID, in.MediaIV, in.MediaMIME, in.MediaSize, in.ReplyTo, fmtTime(ts),
+		in.MediaID, in.MediaIV, in.MediaMIME, in.MediaSize, in.ReplyTo, tsStr,
 	)
 	if err != nil {
 		return Message{}, err
 	}
-	_, _ = s.db.Exec(`UPDATE conversations SET updated_at=? WHERE id=?`, fmtTime(ts), in.ConversationID)
+	_, _ = s.db.Exec(`UPDATE conversations SET updated_at=? WHERE id=?`, tsStr, in.ConversationID)
+
+	// Record initial "sent to messaging server" receipt for all other members in the conversation!
+	if members, err := s.ConversationMemberIDs(in.ConversationID); err == nil {
+		for _, mid := range members {
+			if mid == in.SenderID {
+				continue
+			}
+			_, _ = s.db.Exec(`
+INSERT OR IGNORE INTO message_receipts(message_id, user_id, server_at)
+VALUES(?, ?, ?)`, id, mid, tsStr)
+		}
+	}
+
 	return s.GetMessage(id, in.SenderID)
+}
+
+// UpdateMessageReceipt upgrades a member's delivery state ("delivered" -> user device, or "seen") idempotently.
+func (s *Store) UpdateMessageReceipt(convID, msgID, userID, status, via string) (MessageReceipt, error) {
+	if !s.IsConversationMember(convID, userID) {
+		return MessageReceipt{}, ErrForbidden
+	}
+	var cID, senderID string
+	err := s.db.QueryRow(`SELECT conversation_id, sender_id FROM messages WHERE id=?`, msgID).Scan(&cID, &senderID)
+	if err == sql.ErrNoRows || cID != convID {
+		return MessageReceipt{}, ErrNotFound
+	}
+	if err != nil {
+		return MessageReceipt{}, err
+	}
+	if senderID == userID {
+		return MessageReceipt{}, nil
+	}
+	if via != "p2p" {
+		via = "relay"
+	}
+	tsStr := fmtTime(now())
+	switch status {
+	case "delivered":
+		_, err = s.db.Exec(`
+INSERT INTO message_receipts(message_id, user_id, server_at, delivered_at, delivered_via)
+VALUES(?, ?, ?, ?, ?)
+ON CONFLICT(message_id, user_id) DO UPDATE SET
+  delivered_at = CASE WHEN message_receipts.delivered_at = '' THEN excluded.delivered_at ELSE message_receipts.delivered_at END,
+  delivered_via = CASE WHEN message_receipts.delivered_via = '' OR excluded.delivered_via = 'p2p' THEN excluded.delivered_via ELSE message_receipts.delivered_via END`,
+			msgID, userID, tsStr, tsStr, via)
+	case "seen":
+		_, err = s.db.Exec(`
+INSERT INTO message_receipts(message_id, user_id, server_at, delivered_at, delivered_via, seen_at)
+VALUES(?, ?, ?, ?, ?, ?)
+ON CONFLICT(message_id, user_id) DO UPDATE SET
+  delivered_at = CASE WHEN message_receipts.delivered_at = '' THEN excluded.delivered_at ELSE message_receipts.delivered_at END,
+  delivered_via = CASE WHEN message_receipts.delivered_via = '' THEN excluded.delivered_via ELSE message_receipts.delivered_via END,
+  seen_at = CASE WHEN message_receipts.seen_at = '' THEN excluded.seen_at ELSE message_receipts.seen_at END`,
+			msgID, userID, tsStr, tsStr, via, tsStr)
+	default:
+		return MessageReceipt{}, fmt.Errorf("invalid receipt status")
+	}
+	if err != nil {
+		return MessageReceipt{}, err
+	}
+	return s.GetMessageReceipt(msgID, userID)
+}
+
+func (s *Store) GetMessageReceipt(msgID, userID string) (MessageReceipt, error) {
+	row := s.db.QueryRow(`
+SELECT r.user_id, COALESCE(u.nickname, ''), p.updated_at, r.server_at, r.delivered_at, r.delivered_via, r.seen_at
+FROM message_receipts r
+LEFT JOIN users u ON u.id = r.user_id
+LEFT JOIN user_photos p ON p.user_id = r.user_id
+WHERE r.message_id=? AND r.user_id=?`, msgID, userID)
+	var rec MessageReceipt
+	var photoAt sql.NullString
+	var srvAt, delAt, seenAt string
+	if err := row.Scan(&rec.UserID, &rec.Nickname, &photoAt, &srvAt, &delAt, &rec.DeliveredVia, &seenAt); err != nil {
+		return MessageReceipt{}, err
+	}
+	if photoAt.Valid && strings.TrimSpace(photoAt.String) != "" {
+		if t := parseTime(photoAt.String); !t.IsZero() {
+			rec.HasPhoto = true
+			rec.PhotoUpdatedAt = &t
+		}
+	}
+	if t := parseTime(srvAt); !t.IsZero() {
+		rec.ServerAt = &t
+	}
+	if t := parseTime(delAt); !t.IsZero() {
+		rec.DeliveredAt = &t
+	}
+	if t := parseTime(seenAt); !t.IsZero() {
+		rec.SeenAt = &t
+	}
+	return rec, nil
 }
 
 func (s *Store) EditMessage(convID, msgID, userID, iv, ciphertext string) (Message, error) {
@@ -203,6 +307,10 @@ WHERE m.id=?`, msgID)
 	if err != nil {
 		return Message{}, err
 	}
+	list, err = s.attachReceipts(list)
+	if err != nil {
+		return Message{}, err
+	}
 	return list[0], nil
 }
 
@@ -240,7 +348,11 @@ LIMIT ?`, convID, limit)
 	for i := len(rev) - 1; i >= 0; i-- {
 		out = append(out, rev[i])
 	}
-	return s.attachReactions(out, viewerID)
+	out, err = s.attachReactions(out, viewerID)
+	if err != nil {
+		return nil, err
+	}
+	return s.attachReceipts(out)
 }
 
 func (s *Store) lastMessage(convID, viewerID string) (Message, error) {
@@ -332,6 +444,62 @@ ORDER BY created_at`, args...)
 	for i := range msgs {
 		if list := byID[msgs[i].ID]; list != nil {
 			msgs[i].Reactions = list
+		}
+	}
+	return msgs, rows.Err()
+}
+
+func (s *Store) attachReceipts(msgs []Message) ([]Message, error) {
+	if len(msgs) == 0 {
+		return msgs, nil
+	}
+	placeholders := strings.Repeat("?,", len(msgs))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, len(msgs))
+	for i, m := range msgs {
+		args[i] = m.ID
+	}
+	rows, err := s.db.Query(`
+SELECT r.message_id, r.user_id, COALESCE(u.nickname, ''), p.updated_at,
+       r.server_at, r.delivered_at, r.delivered_via, r.seen_at
+FROM message_receipts r
+LEFT JOIN users u ON u.id = r.user_id
+LEFT JOIN user_photos p ON p.user_id = r.user_id
+WHERE r.message_id IN (`+placeholders+`)
+ORDER BY u.nickname COLLATE NOCASE ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byID := map[string][]MessageReceipt{}
+	for rows.Next() {
+		var msgID string
+		var rec MessageReceipt
+		var photoAt sql.NullString
+		var srvAt, delAt, seenAt string
+		if err := rows.Scan(&msgID, &rec.UserID, &rec.Nickname, &photoAt, &srvAt, &delAt, &rec.DeliveredVia, &seenAt); err != nil {
+			return nil, err
+		}
+		if photoAt.Valid && strings.TrimSpace(photoAt.String) != "" {
+			if t := parseTime(photoAt.String); !t.IsZero() {
+				rec.HasPhoto = true
+				rec.PhotoUpdatedAt = &t
+			}
+		}
+		if t := parseTime(srvAt); !t.IsZero() {
+			rec.ServerAt = &t
+		}
+		if t := parseTime(delAt); !t.IsZero() {
+			rec.DeliveredAt = &t
+		}
+		if t := parseTime(seenAt); !t.IsZero() {
+			rec.SeenAt = &t
+		}
+		byID[msgID] = append(byID[msgID], rec)
+	}
+	for i := range msgs {
+		if list := byID[msgs[i].ID]; list != nil {
+			msgs[i].Receipts = list
 		}
 	}
 	return msgs, rows.Err()

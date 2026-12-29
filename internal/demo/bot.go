@@ -133,7 +133,7 @@ func (b *Bot) WelcomeUser(peer store.User) {
 	}
 	text := fmt.Sprintf(
 		"Hey %s! 👋 I'm %s, your automated demo contact running inside the Go controller.\n\n"+
-			"Everything we say is End-to-End Encrypted (ECDH P-256 + AES-256-GCM) 🔒 — and when you chat with another real user, MApp automatically establishes a direct WebRTC Point-to-Point channel ⚡ bypassing the controller.\n\n"+
+			"Everything we say is End-to-End Encrypted (ECDH P-256 + AES-256-GCM) 🔒 — and when you chat with another real user, DirectApp automatically establishes a direct WebRTC Point-to-Point channel ⚡ bypassing the server (you can even enable strict P2P-Only mode per chat so nothing ever touches the server!).\n\n"+
 			"Try sending me a message, a voice note 🎙️, a camera photo/video 📷, an attachment 📎, or type /help to see demo commands!",
 		peer.Nickname, b.store.Settings().DemoName,
 	)
@@ -142,12 +142,20 @@ func (b *Bot) WelcomeUser(peer store.User) {
 	}
 }
 
-// HandleIncoming decrypts an E2EE message sent to the demo user and replies asynchronously with realistic typing feedback.
+// HandleIncoming decrypts an E2EE message sent to the demo user (in a DM or Group) and updates delivery/seen receipts + replies asynchronously.
 func (b *Bot) HandleIncoming(convID string, sender store.User, msg store.Message) {
-	if !b.Enabled() || sender.IsDemo || sender.PublicKeyJWK == "" {
+	if !b.Enabled() || sender.IsDemo {
+		return
+	}
+	if b.store.ConversationKind(convID) == "group" {
+		go b.handleGroupIncoming(convID, sender, msg)
+		return
+	}
+	if sender.PublicKeyJWK == "" {
 		return
 	}
 	go func() {
+		b.markReceipt(convID, msg.ID, "delivered")
 		b.sendTyping(convID, sender.ID, true)
 		defer b.sendTyping(convID, sender.ID, false)
 
@@ -166,11 +174,126 @@ func (b *Bot) HandleIncoming(convID string, sender store.User, msg store.Message
 			p = Payload{Kind: msg.Kind, Text: msg.Ciphertext}
 		}
 
-		// Pause slightly so the animated typing indicator feels natural.
+		// Pause slightly so the animated typing & delivered->seen transition feel natural.
 		time.Sleep(550 * time.Millisecond)
+		b.markReceipt(convID, msg.ID, "seen")
 
 		b.respond(convID, sender, msg, p)
 	}()
+}
+
+func (b *Bot) markReceipt(convID, msgID, status string) {
+	rec, err := b.store.UpdateMessageReceipt(convID, msgID, b.UserID(), status, "relay")
+	if err != nil || rec.UserID == "" {
+		return
+	}
+	members, _ := b.store.ConversationMemberIDs(convID)
+	env := hub.Envelope{
+		Type: "messageReceipt",
+		Data: map[string]any{
+			"conversationId": convID,
+			"messageId":      msgID,
+			"receipt":        rec,
+		},
+	}
+	for _, mid := range members {
+		b.hub.SendToUser(mid, env)
+	}
+}
+
+func (b *Bot) unwrapGroupKey(convID string) ([]byte, error) {
+	wk, err := b.store.WrappedGroupKeyFor(convID, b.UserID())
+	if err != nil {
+		return nil, err
+	}
+	if wk.SenderPublicKeyJWK == "" {
+		return nil, fmt.Errorf("missing group key sender public key")
+	}
+	pairKey, err := DeriveConversationKey(b.priv, wk.SenderPublicKeyJWK, "grpkey:"+convID)
+	if err != nil {
+		return nil, err
+	}
+	encKeyBytes, err := base64.StdEncoding.DecodeString(wk.EncryptedKey)
+	if err != nil {
+		return nil, err
+	}
+	return DecryptBytes(pairKey, wk.IV, encKeyBytes, []byte("grpkey:"+convID))
+}
+
+func (b *Bot) handleGroupIncoming(convID string, sender store.User, msg store.Message) {
+	// Step 1: Server -> User Device (delivered)
+	time.Sleep(350 * time.Millisecond)
+	b.markReceipt(convID, msg.ID, "delivered")
+
+	// Step 2: Device -> Seen
+	time.Sleep(750 * time.Millisecond)
+	b.markReceipt(convID, msg.ID, "seen")
+
+	groupKey, err := b.unwrapGroupKey(convID)
+	if err != nil {
+		log.Printf("demo group key unwrap (%s): %v", convID, err)
+		return
+	}
+	var p Payload
+	if msg.E2EE {
+		if err := DecryptJSON(groupKey, convID, msg.IV, msg.Ciphertext, &p); err != nil {
+			log.Printf("demo group decrypt: %v", err)
+			return
+		}
+	} else {
+		p = Payload{Kind: msg.Kind, Text: msg.Ciphertext}
+	}
+
+	lower := strings.ToLower(strings.TrimSpace(p.Text))
+	msgs, _ := b.store.ListMessages(convID, b.UserID(), 5)
+	shouldReply := len(msgs) <= 1 ||
+		strings.Contains(lower, "@nova") ||
+		strings.Contains(lower, "nova") ||
+		strings.HasPrefix(lower, "/")
+	if !shouldReply {
+		return
+	}
+
+	members, _ := b.store.ConversationMemberIDs(convID)
+	for _, mid := range members {
+		if mid != b.UserID() {
+			b.sendTyping(convID, mid, true)
+		}
+	}
+	defer func() {
+		for _, mid := range members {
+			if mid != b.UserID() {
+				b.sendTyping(convID, mid, false)
+			}
+		}
+	}()
+	time.Sleep(450 * time.Millisecond)
+
+	reply := fmt.Sprintf("Hey %s & group! 👋 I decrypted this group message with our shared AES-256-GCM Group Key 🔒. Check the status strip under your message to see Server → Device → Seen per member!", sender.Nickname)
+	if lower == "/help" {
+		reply = "✨ Group Demo Tips:\n• Every member under your message shows Server (☁) → User Device (📱/⚡) → Seen (✓✓).\n• Tap the status strip under any message to expand the full delivery timeline.\n• Toggle P2P-Only in the chat header pill (🔒) to disable server relay completely!"
+	}
+	iv, ct, err := EncryptJSON(groupKey, convID, Payload{Kind: "text", Text: reply, ReplyTo: msg.ID})
+	if err != nil {
+		return
+	}
+	outMsg, err := b.store.AddMessage(store.AddMessageInput{
+		ConversationID: convID,
+		SenderID:       b.UserID(),
+		E2EE:           true,
+		IV:             iv,
+		Ciphertext:     ct,
+		Kind:           "text",
+		ReplyTo:        msg.ID,
+	})
+	if err != nil {
+		return
+	}
+	for _, mid := range members {
+		if mid != b.UserID() {
+			b.hub.SendToUser(mid, hub.Envelope{Type: "messageNew", Data: outMsg})
+		}
+	}
 }
 
 func (b *Bot) sendTyping(convID, peerID string, active bool) {
@@ -277,7 +400,7 @@ func (b *Bot) respond(convID string, sender store.User, orig store.Message, p Pa
 		b.react(convID, orig.ID, sender.ID, "🔥")
 		_, _ = b.SendText(convID, sender,
 			"⚡ Direct Point-to-Point (P2P) Mode:\n"+
-				"1. Open MApp in a second browser window (or on your phone) and register a second account.\n"+
+				"1. Open DirectApp in a second browser window (or on your phone) and register a second account.\n"+
 				"2. Open a chat between both accounts while both are online.\n"+
 				"3. The Go controller exchanges WebRTC SDP/ICE signals once, then steps completely out of the way!\n"+
 				"4. Watch the badge turn green: ⚡ Direct P2P — messages, reactions, typing, and attachments flow directly browser-to-browser, bypassing the controller.\n"+
@@ -322,7 +445,7 @@ func (b *Bot) respond(convID string, sender store.User, orig store.Message, p Pa
 			{
 				Role: "system",
 				Content: fmt.Sprintf(
-					"You are %s, a friendly, concise demo companion inside MApp (an end-to-end encrypted point-to-point messenger). "+
+					"You are %s, a friendly, concise demo companion inside DirectApp (an end-to-end encrypted direct point-to-point messenger with no middleman). "+
 						"Reply warmly to %s in 1–3 short sentences in the same language they used.",
 					st.DemoName, sender.Nickname,
 				),
@@ -377,7 +500,7 @@ func (b *Bot) SendText(convID string, peer store.User, text, replyTo string) (st
 
 func (b *Bot) SendDemoPhoto(convID string, peer store.User) (store.Message, error) {
 	pngBytes := GenerateDemoPhotoPNG()
-	return b.sendEncryptedMedia(convID, peer, "image", "mapp-p2p-aurora.png", "image/png", pngBytes, "Generated live by the Go controller & encrypted end-to-end 🔒✨", 0, "")
+	return b.sendEncryptedMedia(convID, peer, "image", "directapp-p2p-aurora.png", "image/png", pngBytes, "Generated live by the Go controller & encrypted end-to-end 🔒✨", 0, "")
 }
 
 func (b *Bot) SendDemoVoice(convID string, peer store.User) (store.Message, error) {
@@ -386,16 +509,16 @@ func (b *Bot) SendDemoVoice(convID string, peer store.User) (store.Message, erro
 }
 
 func (b *Bot) SendDemoFile(convID string, peer store.User) (store.Message, error) {
-	doc := []byte("MApp — End-to-End Encrypted Point-to-Point Messenger\n" +
+	doc := []byte("DirectApp — Direct Point-to-Point Encrypted Messenger\n" +
 		"=====================================================\n\n" +
 		"This sample attachment was generated by the Go controller's\n" +
 		"automated demo user (Nova) and encrypted with AES-256-GCM\n" +
 		"before storage & transmission.\n\n" +
 		"Transport highlights:\n" +
-		"- Direct WebRTC DataChannels bypass the controller when both peers are online.\n" +
-		"- Encrypted relay fallback guarantees delivery when a peer is offline.\n" +
-		"- ECDH P-256 + HKDF-SHA256 + AES-256-GCM protects every message & file.\n")
-	return b.sendEncryptedMedia(convID, peer, "file", "mapp-welcome.txt", "text/plain", doc, "Here is a sample E2EE attachment 📄", 0, "")
+		"- Direct WebRTC DataChannels bypass the server when both peers are online.\n" +
+		"- Per-chat P2P-Only mode disables server relay completely (local queue until P2P).\n" +
+		"- ECDH P-256 + HKDF-SHA256 + AES-256-GCM protects every DM, group & file.\n")
+	return b.sendEncryptedMedia(convID, peer, "file", "directapp-welcome.txt", "text/plain", doc, "Here is a sample E2EE attachment 📄", 0, "")
 }
 
 func (b *Bot) sendEncryptedMedia(convID string, peer store.User, kind, fileName, mime string, raw []byte, caption string, durationMs int, transcript string) (store.Message, error) {

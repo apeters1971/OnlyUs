@@ -1,10 +1,12 @@
 // Web Crypto API End-to-End Encryption (ECDH P-256 + HKDF-SHA256 + AES-256-GCM)
+// Supports both 1:1 DM conversations and AES-256-GCM E2EE Group Keys wrapped per member via ECDH.
 // Byte-for-byte compatible with internal/demo/crypto.go.
 window.MAPP_CRYPTO = (() => {
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   const SALT = "mapp-e2ee-v1";
   const keyCache = new Map();
+  const groupKeyCache = new Map(); // convId -> { aesKey, rawBytes }
 
   function toB64(buf) {
     const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
@@ -116,6 +118,47 @@ window.MAPP_CRYPTO = (() => {
     return aesKey;
   }
 
+  // --- E2EE Group Key Management ---
+  async function generateGroupKey(convId) {
+    const rawBytes = crypto.getRandomValues(new Uint8Array(32));
+    const aesKey = await crypto.subtle.importKey("raw", rawBytes, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    groupKeyCache.set(convId, { aesKey, rawBytes });
+    return { aesKey, rawBytes };
+  }
+
+  async function wrapGroupKeyForMember(myPrivateKey, memberPubJwkStr, convId, rawGroupKeyBytes) {
+    const info = "grpkey:" + convId;
+    const pairKey = await deriveConversationKey(myPrivateKey, memberPubJwkStr, info);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: enc.encode(info) },
+      pairKey,
+      rawGroupKeyBytes
+    );
+    return { encryptedKey: toB64(ct), iv: toB64(iv) };
+  }
+
+  async function unwrapGroupKey(myPrivateKey, wrapped, convId) {
+    if (!wrapped?.encryptedKey || !wrapped?.iv || !wrapped?.senderPublicKeyJwk) return null;
+    if (groupKeyCache.has(convId)) return groupKeyCache.get(convId);
+    const info = "grpkey:" + convId;
+    const pairKey = await deriveConversationKey(myPrivateKey, wrapped.senderPublicKeyJwk, info);
+    const rawBuf = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: fromB64(wrapped.iv), additionalData: enc.encode(info) },
+      pairKey,
+      fromB64(wrapped.encryptedKey)
+    );
+    const rawBytes = new Uint8Array(rawBuf);
+    const aesKey = await crypto.subtle.importKey("raw", rawBytes, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const entry = { aesKey, rawBytes };
+    groupKeyCache.set(convId, entry);
+    return entry;
+  }
+
+  function getCachedGroupKey(convId) {
+    return groupKeyCache.get(convId) || null;
+  }
+
   async function encryptJSON(aesKey, conversationId, payload) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const pt = enc.encode(JSON.stringify(payload));
@@ -158,7 +201,7 @@ window.MAPP_CRYPTO = (() => {
     return pt;
   }
 
-  // Deterministic 60-digit Signal-style safety number for visual key verification.
+  // Deterministic 60-digit Signal-style safety number for 1:1 or Group key verification.
   async function safetyNumber(pubJwkA, pubJwkB) {
     if (!pubJwkA || !pubJwkB) return "";
     const norm = (s) => {
@@ -166,8 +209,20 @@ window.MAPP_CRYPTO = (() => {
       return `${o.crv}:${o.x}:${o.y}`;
     };
     const pair = [norm(pubJwkA), norm(pubJwkB)].sort().join("|");
-    let digest = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(pair)));
-    // Second round for 64 bytes -> 60 decimal digits
+    return hashTo60Digits(enc.encode(pair));
+  }
+
+  async function groupSafetyNumber(rawGroupKeyBytes, convId) {
+    if (!rawGroupKeyBytes) return "";
+    const tag = enc.encode(convId + "|");
+    const buf = new Uint8Array(tag.length + rawGroupKeyBytes.length);
+    buf.set(tag, 0);
+    buf.set(rawGroupKeyBytes, tag.length);
+    return hashTo60Digits(buf);
+  }
+
+  async function hashTo60Digits(inputBytes) {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", inputBytes));
     const digest2 = new Uint8Array(await crypto.subtle.digest("SHA-256", digest));
     const combined = new Uint8Array(64);
     combined.set(digest, 0);
@@ -187,6 +242,7 @@ window.MAPP_CRYPTO = (() => {
 
   function clearCache() {
     keyCache.clear();
+    groupKeyCache.clear();
   }
 
   return {
@@ -198,11 +254,16 @@ window.MAPP_CRYPTO = (() => {
     wrapPrivateKey,
     unwrapPrivateKey,
     deriveConversationKey,
+    generateGroupKey,
+    wrapGroupKeyForMember,
+    unwrapGroupKey,
+    getCachedGroupKey,
     encryptJSON,
     decryptJSON,
     encryptMedia,
     decryptMedia,
     safetyNumber,
+    groupSafetyNumber,
     clearCache,
   };
 })();

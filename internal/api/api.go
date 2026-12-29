@@ -85,11 +85,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/contacts", s.handleContacts)
 	mux.HandleFunc("GET /api/conversations", s.handleConversations)
 	mux.HandleFunc("POST /api/conversations/dm", s.handleOpenDM)
+	mux.HandleFunc("POST /api/conversations/group", s.handleCreateGroup)
+	mux.HandleFunc("PATCH /api/conversations/{id}", s.handleUpdateConversation)
+	mux.HandleFunc("POST /api/conversations/{id}/members", s.handleAddGroupMembers)
+	mux.HandleFunc("DELETE /api/conversations/{id}/members/{userId}", s.handleRemoveGroupMember)
 	mux.HandleFunc("GET /api/conversations/{id}/messages", s.handleListMessages)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.handlePostMessage)
 	mux.HandleFunc("PATCH /api/conversations/{id}/messages/{msgId}", s.handleEditMessage)
 	mux.HandleFunc("DELETE /api/conversations/{id}/messages/{msgId}", s.handleDeleteMessage)
 	mux.HandleFunc("POST /api/conversations/{id}/messages/{msgId}/react", s.handleReactMessage)
+	mux.HandleFunc("POST /api/conversations/{id}/messages/{msgId}/receipt", s.handleMessageReceipt)
 	mux.HandleFunc("POST /api/conversations/{id}/read", s.handleMarkRead)
 	mux.HandleFunc("POST /api/conversations/{id}/media", s.handleUploadMedia)
 	mux.HandleFunc("GET /api/conversations/{id}/media/{mediaId}", s.handleGetMedia)
@@ -497,6 +502,10 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	convID := r.PathValue("id")
+	if s.Store.IsConversationP2POnly(convID) {
+		writeError(w, http.StatusForbidden, "server relay is disabled for this chat (P2P-only mode)")
+		return
+	}
 	var in struct {
 		ID         string `json:"id"`
 		E2EE       *bool  `json:"e2ee"`
@@ -630,7 +639,7 @@ func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	convID := r.PathValue("id")
-	ts, err := s.Store.MarkConversationRead(convID, u.ID)
+	ts, updatedMsgIDs, err := s.Store.MarkConversationRead(convID, u.ID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -648,6 +657,11 @@ func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	for _, msgID := range updatedMsgIDs {
+		if rec, err := s.Store.GetMessageReceipt(msgID, u.ID); err == nil {
+			s.broadcastReceipt(convID, msgID, rec)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "readAt": ts})
 }
 
@@ -660,6 +674,10 @@ func (s *Server) handleUploadMedia(w http.ResponseWriter, r *http.Request) {
 	convID := r.PathValue("id")
 	if !s.Store.IsConversationMember(convID, u.ID) {
 		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if s.Store.IsConversationP2POnly(convID) {
+		writeError(w, http.StatusForbidden, "server relay is disabled for this chat (P2P-only mode)")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, store.MaxMediaBytes+128<<10)

@@ -11,9 +11,9 @@
     } catch (e) {}
   </script>
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-title" content="MApp" />
+  <meta name="apple-mobile-web-app-title" content="DirectApp" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>MApp · Private P2P Messenger</title>
+  <title>DirectApp · Direct P2P Messenger</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/static/icon-192.png" type="image/png" />
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
@@ -35,16 +35,17 @@
       </div>
 
       <div class="gate-brand">
-        <img src="/static/icon-192.png" alt="MApp" class="brand-logo" />
+        <img src="/static/logo.png" alt="DirectApp" class="brand-logo" />
         <div>
-          <h1 class="brand-title">MApp</h1>
-          <p class="brand-sub" data-i18n="tagline">Private Point-to-Point Messenger</p>
+          <h1 class="brand-title">DirectApp</h1>
+          <p class="brand-sub" data-i18n="tagline">Direct Point-to-Point Messenger · No Middleman</p>
         </div>
       </div>
 
       <div class="gate-pills">
         <span class="pill pill-p2p">⚡ Direct P2P</span>
         <span class="pill pill-e2ee">🔒 ECDH E2EE</span>
+        <span class="pill pill-p2p-only">🛡️ Optional Zero-Relay</span>
       </div>
 
       <!-- Login Form -->
@@ -102,18 +103,21 @@
         <button type="button" id="btn-my-profile" class="me-chip" title="Profile">
           <div id="me-avatar" class="avatar sm"></div>
           <div class="me-meta">
-            <strong id="me-name">MApp</strong>
+            <strong id="me-name">DirectApp</strong>
             <span id="me-handle" class="muted">@me</span>
           </div>
         </button>
         <div class="sidebar-actions">
+          <button type="button" id="btn-new-group" class="icon-btn group-new-btn" aria-label="New Group" data-i18n-title="newGroup" title="New Group">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
+          </button>
+          <button type="button" id="btn-ai-settings" class="icon-btn ai-btn" aria-label="Local AI settings" data-i18n-title="aiTitle" title="Local AI · PocketAI (Ministral 3 3B)">
+            ✨
+          </button>
           <div class="lang-switch compact" role="group">
             <button type="button" class="lang-btn" data-lang="en">EN</button>
             <button type="button" class="lang-btn" data-lang="de">DE</button>
           </div>
-          <button type="button" id="btn-ai-settings" class="icon-btn ai-btn" aria-label="Local AI settings" data-i18n-title="aiTitle" title="Local AI · PocketAI (Ministral 3 3B)">
-            ✨
-          </button>
           <button type="button" class="icon-btn" data-theme-toggle aria-label="Toggle theme" title="Theme">
             <span class="ico-theme"></span>
           </button>
@@ -128,7 +132,7 @@
 
       <div class="search-wrap">
         <svg class="search-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input id="search-input" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Search chats or people…" autocomplete="off" />
+        <input id="search-input" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Search chats, groups, or people…" autocomplete="off" />
       </div>
 
       <nav class="side-tabs" role="tablist">
@@ -146,8 +150,9 @@
       <div id="contact-list" class="list-pane" hidden></div>
 
       <footer class="sidebar-footer">
+        <img src="/static/logo.png" alt="DirectApp" class="footer-logo" />
         <span class="ws-dot" id="ws-dot"></span>
-        <span id="ws-label" class="muted">E2EE Active</span>
+        <span id="ws-label" class="muted">DirectApp · E2EE Active</span>
       </footer>
     </aside>
 
@@ -156,15 +161,15 @@
       <!-- Empty State -->
       <div id="empty-state" class="empty-state">
         <div class="empty-orb">
-          <img src="/static/icon-192.png" alt="MApp" />
+          <img src="/static/logo.png" alt="DirectApp" />
         </div>
-        <h2 data-i18n="selectChatTitle">MApp Encrypted Messaging</h2>
-        <p class="muted" data-i18n="selectChatSub">Direct Point-to-Point when both peers are online, with End-to-End Encrypted relay fallback.</p>
+        <h2 data-i18n="selectChatTitle">DirectApp Encrypted Messaging</h2>
+        <p class="muted" data-i18n="selectChatSub">Direct Point-to-Point between devices with zero middleman — optional encrypted relay fallback, or strict P2P-Only mode per chat.</p>
         <div class="empty-chips">
           <span class="pill pill-p2p">⚡ WebRTC P2P Bypass</span>
-          <span class="pill pill-e2ee">🔒 ECDH P-256 + AES-256-GCM</span>
-          <span class="pill">🎙️ Voice-to-Text</span>
-          <span class="pill">📹 HD Video Calls</span>
+          <span class="pill pill-p2p-only">🛡️ Per-Chat Zero-Relay</span>
+          <span class="pill pill-e2ee">🔒 ECDH + Group E2EE</span>
+          <span class="pill">👥 Encrypted Groups</span>
         </div>
       </div>
 
@@ -174,14 +179,18 @@
           <button type="button" id="btn-back" class="icon-btn mobile-only" aria-label="Back">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
           </button>
-          <div id="peer-avatar" class="avatar sm"></div>
-          <div class="peer-info">
-            <div class="peer-name-row">
-              <strong id="peer-name">Contact</strong>
-              <span id="peer-demo-tag" class="demo-tag" hidden>Demo</span>
+          <button type="button" id="btn-header-info" class="header-peer-btn">
+            <div id="peer-avatar" class="avatar sm"></div>
+            <div class="peer-info">
+              <div class="peer-name-row">
+                <strong id="peer-name">Contact</strong>
+                <span id="peer-demo-tag" class="demo-tag" hidden>Demo</span>
+                <span id="peer-group-tag" class="group-tag" hidden>Group</span>
+                <span id="peer-p2ponly-tag" class="p2ponly-tag" hidden>🛡️ P2P-Only</span>
+              </div>
+              <span id="peer-status" class="peer-status">Offline</span>
             </div>
-            <span id="peer-status" class="peer-status">Offline</span>
-          </div>
+          </button>
 
           <button type="button" id="btn-transport-pill" class="transport-pill relay" title="Encryption & Transport Info">
             <span class="tp-dot"></span>
@@ -190,6 +199,9 @@
           </button>
 
           <div class="header-call-actions">
+            <button type="button" id="btn-group-info" class="icon-btn" hidden data-i18n-title="groupInfoTitle" title="Group Info & Members">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>
+            </button>
             <button type="button" id="btn-ai-summary" class="icon-btn ai-btn" data-i18n-title="aiSummarize" title="Summarize chat">
               ✨
             </button>
@@ -201,6 +213,12 @@
             </button>
           </div>
         </header>
+
+        <!-- P2P-Only Active Banner -->
+        <div id="p2p-only-banner" class="p2p-only-banner" hidden>
+          <span class="p2p-only-shield">🛡️</span>
+          <span id="p2p-only-banner-text"></span>
+        </div>
 
         <!-- Drag & Drop Overlay -->
         <div id="drop-overlay" class="drop-overlay" hidden>
@@ -299,13 +317,90 @@
     </main>
   </section>
 
-  <!-- MODAL: SECURITY & P2P TRANSPORT INSPECTOR -->
+  <!-- MODAL: CREATE GROUP -->
+  <dialog id="create-group-dialog" class="modal">
+    <form id="create-group-form" class="modal-card">
+      <div class="modal-head">
+        <h3 data-i18n="createGroupTitle">Create Encrypted Group</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+      <label for="cg-title" data-i18n="groupName">Group name</label>
+      <input id="cg-title" type="text" required maxlength="80" data-i18n-placeholder="groupNamePlaceholder" placeholder="Weekend Crew, Family, Project Alpha…" />
+
+      <label class="p2p-switch-card">
+        <div>
+          <strong data-i18n="disableRelayTitle">Disable Server Relay (P2P-Only)</strong>
+          <small class="muted" data-i18n="disableRelayHint">Never send messages or media through the server. Deliver strictly direct P2P; queue locally until peers come online.</small>
+        </div>
+        <input type="checkbox" id="cg-p2p-only" class="toggle-input" />
+      </label>
+
+      <label data-i18n="selectMembers">Select contacts to add</label>
+      <div id="cg-member-list" class="member-pick-list"></div>
+      <p id="cg-error" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
+        <button type="submit" class="btn primary" data-i18n="createGroupBtn">Create group</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: GROUP INFO & MEMBERS -->
+  <dialog id="group-info-dialog" class="modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 data-i18n="groupInfoTitle">Group Info & Members</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+
+      <form id="group-rename-form" class="inline-edit-row">
+        <input id="gi-title-input" type="text" maxlength="80" required />
+        <button type="submit" class="btn ghost" data-i18n="save">Save</button>
+      </form>
+
+      <label class="p2p-switch-card">
+        <div>
+          <strong data-i18n="disableRelayTitle">Disable Server Relay (P2P-Only)</strong>
+          <small class="muted" data-i18n="disableRelayHint">Never send messages or media through the server. Deliver strictly direct P2P; queue locally until peers come online.</small>
+        </div>
+        <input type="checkbox" id="gi-p2p-only" class="toggle-input" />
+      </label>
+
+      <div class="sec-section">
+        <span class="sec-label" data-i18n="groupMembers">Members</span>
+        <div id="gi-members-list" class="gi-members-list"></div>
+      </div>
+
+      <div id="gi-add-section" class="sec-section">
+        <span class="sec-label" data-i18n="addMembers">Add contacts to group</span>
+        <div id="gi-add-list" class="member-pick-list compact"></div>
+        <button type="button" id="btn-gi-add" class="btn primary full" data-i18n="addSelected">Add selected</button>
+      </div>
+
+      <p id="gi-error" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-gi-leave" class="btn ghost danger" data-i18n="leaveGroup">Leave group</button>
+        <button type="button" class="btn ghost" data-close-modal data-i18n="close">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: SECURITY & P2P TRANSPORT INSPECTOR (with Per-Chat Disable Server Relay!) -->
   <dialog id="security-dialog" class="modal">
     <div class="modal-card">
       <div class="modal-head">
         <h3 data-i18n="securityTitle">Encryption & Connection</h3>
         <button type="button" class="icon-btn xs" data-close-modal>✕</button>
       </div>
+
+      <label id="sec-p2ponly-card" class="p2p-switch-card">
+        <div>
+          <strong data-i18n="disableRelayTitle">Disable Server Relay (P2P-Only)</strong>
+          <small class="muted" data-i18n="disableRelayHint">Never send messages or media through the server. Deliver strictly direct P2P; queue locally until peers come online.</small>
+        </div>
+        <input type="checkbox" id="sec-p2p-only" class="toggle-input" />
+      </label>
+
       <div class="sec-section">
         <div class="sec-row">
           <span class="sec-label" data-i18n="transportHeading">Live Transport</span>
@@ -321,7 +416,7 @@
         <button type="button" id="btn-retry-p2p" class="btn ghost full" data-i18n="retryP2P">Reconnect Direct P2P</button>
       </div>
       <div class="sec-section">
-        <span class="sec-label" data-i18n="safetyNumber">Safety Number (ECDH P-256)</span>
+        <span id="sec-safety-label" class="sec-label" data-i18n="safetyNumber">Safety Number (ECDH P-256)</span>
         <div id="sec-safety-number" class="safety-grid"></div>
         <p class="muted small" data-i18n="safetyHint">Compare these 60 digits with your contact to verify End-to-End Encryption.</p>
       </div>
@@ -376,7 +471,7 @@
       <label for="prof-nick" data-i18n="nickname">Display name</label>
       <input id="prof-nick" type="text" required />
       <label for="prof-bio" data-i18n="bio">Status / Bio</label>
-      <input id="prof-bio" type="text" maxlength="200" placeholder="Available · P2P Encrypted" />
+      <input id="prof-bio" type="text" maxlength="200" placeholder="Available · Direct P2P Encrypted" />
       <p id="prof-error" class="form-error" hidden></p>
       <div class="modal-actions">
         <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
@@ -405,10 +500,10 @@
   <dialog id="install-dialog" class="modal">
     <div class="modal-card">
       <div class="modal-head">
-        <h3 data-i18n="installTitle">Install MApp</h3>
+        <h3 data-i18n="installTitle">Install DirectApp</h3>
         <button type="button" class="icon-btn xs" data-close-modal>✕</button>
       </div>
-      <p class="muted" data-i18n="installLede">Run MApp like a native iPhone or Android app straight from your home screen.</p>
+      <p class="muted" data-i18n="installLede">Run DirectApp like a native iPhone or Android app straight from your home screen.</p>
       <button type="button" id="install-now-btn" class="btn primary full" hidden data-i18n="installNow">Install now</button>
       <ul class="install-steps">
         <li data-i18n="installIOS">On iPhone / iPad (Safari): tap the Share button (↑) at the bottom, then choose “Add to Home Screen”.</li>

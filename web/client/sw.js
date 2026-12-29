@@ -1,22 +1,61 @@
-self.addEventListener("install", (event) => {
-  event.waitUntil(self.skipWaiting());
+const CACHE = "directapp-static-v2";
+const ASSETS = [
+  "/",
+  "/static/app.css",
+  "/static/i18n.js",
+  "/static/db.js",
+  "/static/crypto.js",
+  "/static/p2p.js",
+  "/static/ai.js",
+  "/static/app.js",
+  "/static/icon-192.png",
+  "/static/icon-512.png",
+  "/static/logo.png",
+  "/manifest.webmanifest",
+];
+
+self.addEventListener("install", (e) => {
+  e.waitUntil(
+    caches.open(CACHE).then((c) => c.addAll(ASSETS)).catch(() => {}).then(() => self.skipWaiting())
+  );
 });
 
-self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+self.addEventListener("activate", (e) => {
+  e.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
 });
 
-self.addEventListener("notificationclick", (event) => {
-  event.notification.close();
-  const data = event.notification.data || {};
-  event.waitUntil((async () => {
-    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    for (const client of windows) {
-      if (!client.url.startsWith(self.location.origin)) continue;
-      client.postMessage({ type: "notify-click", ...data });
-      if ("focus" in client) await client.focus();
-      return;
-    }
-    await self.clients.openWindow("/");
-  })());
+self.addEventListener("fetch", (e) => {
+  const url = new URL(e.request.url);
+  if (e.request.method !== "GET") return;
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/ws/") || url.pathname.startsWith("/controller")) return;
+  e.respondWith(
+    fetch(e.request)
+      .then((res) => {
+        if (res.ok && url.origin === self.location.origin) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(e.request, copy)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(() => caches.match(e.request))
+  );
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const convId = e.notification.tag || "";
+  e.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      if (clients.length) {
+        clients[0].focus();
+        clients[0].postMessage({ type: "notify-click", conversationId: convId });
+        return;
+      }
+      return self.clients.openWindow("/");
+    })
+  );
 });

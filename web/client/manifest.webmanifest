@@ -1,33 +1,25 @@
 {
-  "id": "/",
-  "name": "MApp",
-  "short_name": "MApp",
-  "description": "End-to-End Encrypted Point-to-Point Messenger",
+  "name": "DirectApp",
+  "short_name": "DirectApp",
+  "description": "Private Direct Point-to-Point End-to-End Encrypted Messenger — no middleman",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "any",
+  "orientation": "portrait-primary",
   "background_color": "#0b1117",
   "theme_color": "#0b1117",
-  "lang": "en",
   "icons": [
     {
       "src": "/static/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any"
+      "purpose": "any maskable"
     },
     {
       "src": "/static/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/static/icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
+      "purpose": "any maskable"
     }
   ]
 }
