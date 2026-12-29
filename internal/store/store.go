@@ -1,0 +1,739 @@
+package store
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+	_ "modernc.org/sqlite"
+)
+
+var (
+	ErrNotFound     = errors.New("not found")
+	ErrUnauthorized = errors.New("unauthorized")
+	ErrConflict     = errors.New("conflict")
+	ErrForbidden    = errors.New("forbidden")
+)
+
+var handleRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,29}$`)
+
+type Store struct {
+	db       *sql.DB
+	dataDir  string
+	mediaDir string
+}
+
+type User struct {
+	ID                 string     `json:"id"`
+	Handle             string     `json:"handle"`
+	Nickname           string     `json:"nickname"`
+	Email              string     `json:"email"`
+	Bio                string     `json:"bio"`
+	IsDemo             bool       `json:"isDemo,omitempty"`
+	HasPhoto           bool       `json:"hasPhoto"`
+	PhotoUpdatedAt     *time.Time `json:"photoUpdatedAt,omitempty"`
+	PublicKeyJWK       string     `json:"publicKeyJwk,omitempty"`
+	KeyBackup          string     `json:"keyBackup,omitempty"`
+	MustChangePassword bool       `json:"mustChangePassword,omitempty"`
+	CreatedAt          time.Time  `json:"createdAt"`
+	LastSeenAt         *time.Time `json:"lastSeenAt,omitempty"`
+}
+
+type Contact struct {
+	ID             string     `json:"id"`
+	Handle         string     `json:"handle"`
+	Nickname       string     `json:"nickname"`
+	Bio            string     `json:"bio"`
+	IsDemo         bool       `json:"isDemo,omitempty"`
+	HasPhoto       bool       `json:"hasPhoto"`
+	PhotoUpdatedAt *time.Time `json:"photoUpdatedAt,omitempty"`
+	PublicKeyJWK   string     `json:"publicKeyJwk,omitempty"`
+	Online         bool       `json:"online"`
+	LastSeenAt     *time.Time `json:"lastSeenAt,omitempty"`
+}
+
+type Settings struct {
+	AllowRegistration bool   `json:"allowRegistration"`
+	DemoEnabled       bool   `json:"demoEnabled"`
+	DemoName          string `json:"demoName"`
+	DemoBio           string `json:"demoBio"`
+	AIEnabled         bool   `json:"aiEnabled"`
+	AIBaseURL         string `json:"aiBaseUrl"`
+	AIModel           string `json:"aiModel"`
+	AIAPIKey          string `json:"aiApiKey,omitempty"`
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func Open(dbPath string) (*Store, error) {
+	dir := filepath.Dir(dbPath)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	mediaDir := filepath.Join(dir, "media")
+	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	s := &Store{db: db, dataDir: dir, mediaDir: mediaDir}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS users (
+			id TEXT PRIMARY KEY,
+			handle TEXT NOT NULL UNIQUE,
+			nickname TEXT NOT NULL,
+			email TEXT NOT NULL UNIQUE,
+			bio TEXT NOT NULL DEFAULT '',
+			password_hash TEXT NOT NULL,
+			must_change_password INTEGER NOT NULL DEFAULT 0,
+			is_demo INTEGER NOT NULL DEFAULT 0,
+			public_key_jwk TEXT NOT NULL DEFAULT '',
+			key_backup TEXT NOT NULL DEFAULT '',
+			key_updated_at TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			last_seen_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS sessions (
+			token TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL DEFAULT '',
+			is_controller INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			expires_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS user_photos (
+			user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			mime TEXT NOT NULL,
+			data BLOB NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS conversations (
+			id TEXT PRIMARY KEY,
+			kind TEXT NOT NULL DEFAULT 'dm',
+			title TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS conversation_members (
+			conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			joined_at TEXT NOT NULL,
+			last_read_at TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (conversation_id, user_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS messages (
+			id TEXT PRIMARY KEY,
+			conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+			sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			e2ee INTEGER NOT NULL DEFAULT 1,
+			iv TEXT NOT NULL DEFAULT '',
+			ciphertext TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT 'text',
+			media_id TEXT NOT NULL DEFAULT '',
+			media_iv TEXT NOT NULL DEFAULT '',
+			media_mime TEXT NOT NULL DEFAULT '',
+			media_size INTEGER NOT NULL DEFAULT 0,
+			reply_to TEXT NOT NULL DEFAULT '',
+			edited_at TEXT NOT NULL DEFAULT '',
+			deleted INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at)`,
+		`CREATE TABLE IF NOT EXISTS reactions (
+			message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			emoji TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (message_id, user_id, emoji)
+		)`,
+	}
+	for _, q := range stmts {
+		if _, err := s.db.Exec(q); err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+	}
+	return nil
+}
+
+func newID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func newToken() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func now() time.Time {
+	return time.Now().UTC()
+}
+
+func fmtTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func parseTime(s string) time.Time {
+	if s == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC()
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC()
+	}
+	return time.Time{}
+}
+
+func normalizeEmail(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func normalizeHandle(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.TrimPrefix(s, "@")
+	return s
+}
+
+func slugHandle(nickname, email string) string {
+	base := strings.ToLower(strings.TrimSpace(nickname))
+	if base == "" {
+		base, _, _ = strings.Cut(normalizeEmail(email), "@")
+	}
+	var b strings.Builder
+	for _, r := range base {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == '.' || r == '_' || r == '-' || r == ' ':
+			if b.Len() > 0 {
+				b.WriteByte('_')
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "._-")
+	if len(out) < 2 {
+		out = "user_" + newID()[:6]
+	}
+	if len(out) > 24 {
+		out = out[:24]
+	}
+	return out
+}
+
+func (s *Store) GetSetting(key, def string) string {
+	var val string
+	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&val); err != nil {
+		return def
+	}
+	return val
+}
+
+func (s *Store) SetSetting(key, value string) error {
+	_, err := s.db.Exec(`
+INSERT INTO settings(key, value) VALUES(?, ?)
+ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+func (s *Store) Settings() Settings {
+	return Settings{
+		AllowRegistration: s.GetSetting("allow_registration", "true") != "false",
+		DemoEnabled:       s.GetSetting("demo_enabled", "true") != "false",
+		DemoName:          s.GetSetting("demo_name", "Nova · Demo"),
+		DemoBio:           s.GetSetting("demo_bio", "Automated Go controller companion · E2EE active"),
+		AIEnabled:         s.GetSetting("ai_enabled", "false") == "true",
+		AIBaseURL:         s.GetSetting("ai_base_url", "http://127.0.0.1:8080/v1"),
+		AIModel:           s.GetSetting("ai_model", "Ministral-3-3B-Instruct-2512"),
+		AIAPIKey:          s.GetSetting("ai_api_key", ""),
+	}
+}
+
+func (s *Store) UpdateSettings(in Settings) (Settings, error) {
+	allow := "false"
+	if in.AllowRegistration {
+		allow = "true"
+	}
+	demoOn := "false"
+	if in.DemoEnabled {
+		demoOn = "true"
+	}
+	aiOn := "false"
+	if in.AIEnabled {
+		aiOn = "true"
+	}
+	name := strings.TrimSpace(in.DemoName)
+	if name == "" {
+		name = "Nova · Demo"
+	}
+	bio := strings.TrimSpace(in.DemoBio)
+	if bio == "" {
+		bio = "Automated Go controller companion · E2EE active"
+	}
+	aiURL := strings.TrimSpace(in.AIBaseURL)
+	if aiURL == "" {
+		aiURL = "http://127.0.0.1:8080/v1"
+	}
+	aiModel := strings.TrimSpace(in.AIModel)
+	if aiModel == "" {
+		aiModel = "Ministral-3-3B-Instruct-2512"
+	}
+	for k, v := range map[string]string{
+		"allow_registration": allow,
+		"demo_enabled":       demoOn,
+		"demo_name":          name,
+		"demo_bio":           bio,
+		"ai_enabled":         aiOn,
+		"ai_base_url":        aiURL,
+		"ai_model":           aiModel,
+	} {
+		if err := s.SetSetting(k, v); err != nil {
+			return Settings{}, err
+		}
+	}
+	// Preserve existing key if caller passes special sentinel or empty? Let explicit string update when provided; clear only when explicitly "__CLEAR__".
+	if in.AIAPIKey == "__CLEAR__" {
+		if err := s.SetSetting("ai_api_key", ""); err != nil {
+			return Settings{}, err
+		}
+	} else if strings.TrimSpace(in.AIAPIKey) != "" {
+		if err := s.SetSetting("ai_api_key", strings.TrimSpace(in.AIAPIKey)); err != nil {
+			return Settings{}, err
+		}
+	}
+	// Keep demo user profile synced with settings.
+	_, _ = s.db.Exec(`UPDATE users SET nickname=?, bio=? WHERE is_demo=1`, name, bio)
+	return s.Settings(), nil
+}
+
+type CreateUserInput struct {
+	Handle             string
+	Nickname           string
+	Email              string
+	Bio                string
+	Password           string
+	MustChangePassword bool
+	IsDemo             bool
+	PublicKeyJWK       string
+	KeyBackup          string
+}
+
+func (s *Store) CreateUser(in CreateUserInput) (User, error) {
+	nickname := strings.TrimSpace(in.Nickname)
+	email := normalizeEmail(in.Email)
+	if nickname == "" {
+		return User{}, fmt.Errorf("nickname is required")
+	}
+	if email == "" || !strings.Contains(email, "@") {
+		return User{}, fmt.Errorf("valid email is required")
+	}
+	if !in.IsDemo && len(in.Password) < 6 {
+		return User{}, fmt.Errorf("password must be at least 6 characters")
+	}
+	handle := normalizeHandle(in.Handle)
+	if handle == "" {
+		handle = slugHandle(nickname, email)
+		for i := 0; i < 10; i++ {
+			var cnt int
+			_ = s.db.QueryRow(`SELECT COUNT(1) FROM users WHERE handle=?`, handle).Scan(&cnt)
+			if cnt == 0 {
+				break
+			}
+			handle = fmt.Sprintf("%s_%s", slugHandle(nickname, email), newID()[:4])
+		}
+	}
+	if !handleRe.MatchString(handle) {
+		return User{}, fmt.Errorf("handle must be 2–30 chars (a-z, 0-9, ., _, -)")
+	}
+	pw := in.Password
+	if pw == "" {
+		pw = newToken()
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+	if err != nil {
+		return User{}, err
+	}
+	ts := now()
+	id := newID()
+	mustChange := 0
+	if in.MustChangePassword {
+		mustChange = 1
+	}
+	isDemo := 0
+	if in.IsDemo {
+		isDemo = 1
+	}
+	keyUpdated := ""
+	if strings.TrimSpace(in.PublicKeyJWK) != "" {
+		keyUpdated = fmtTime(ts)
+	}
+	_, err = s.db.Exec(`
+INSERT INTO users(id, handle, nickname, email, bio, password_hash, must_change_password, is_demo, public_key_jwk, key_backup, key_updated_at, created_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		id, handle, nickname, email, strings.TrimSpace(in.Bio), string(hash), mustChange, isDemo,
+		strings.TrimSpace(in.PublicKeyJWK), strings.TrimSpace(in.KeyBackup), keyUpdated, fmtTime(ts),
+	)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return User{}, fmt.Errorf("%w: email or handle already exists", ErrConflict)
+		}
+		return User{}, err
+	}
+	return s.UserByID(id)
+}
+
+func (s *Store) UpdateUserAdmin(id, handle, nickname, email, bio, newPassword string) (User, error) {
+	u, err := s.UserByID(id)
+	if err != nil {
+		return User{}, err
+	}
+	if handle != "" {
+		h := normalizeHandle(handle)
+		if !handleRe.MatchString(h) {
+			return User{}, fmt.Errorf("invalid handle")
+		}
+		u.Handle = h
+	}
+	if strings.TrimSpace(nickname) != "" {
+		u.Nickname = strings.TrimSpace(nickname)
+	}
+	if strings.TrimSpace(email) != "" {
+		e := normalizeEmail(email)
+		if !strings.Contains(e, "@") {
+			return User{}, fmt.Errorf("valid email is required")
+		}
+		u.Email = e
+	}
+	u.Bio = strings.TrimSpace(bio)
+	if strings.TrimSpace(newPassword) != "" {
+		if len(newPassword) < 6 {
+			return User{}, fmt.Errorf("password must be at least 6 characters")
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+		if err != nil {
+			return User{}, err
+		}
+		_, err = s.db.Exec(`UPDATE users SET handle=?, nickname=?, email=?, bio=?, password_hash=?, must_change_password=1 WHERE id=?`,
+			u.Handle, u.Nickname, u.Email, u.Bio, string(hash), id)
+		if err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "unique") {
+				return User{}, fmt.Errorf("%w: email or handle already exists", ErrConflict)
+			}
+			return User{}, err
+		}
+	} else {
+		_, err = s.db.Exec(`UPDATE users SET handle=?, nickname=?, email=?, bio=? WHERE id=?`,
+			u.Handle, u.Nickname, u.Email, u.Bio, id)
+		if err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "unique") {
+				return User{}, fmt.Errorf("%w: email or handle already exists", ErrConflict)
+			}
+			return User{}, err
+		}
+	}
+	return s.UserByID(id)
+}
+
+func (s *Store) UpdateProfile(userID, nickname, bio string) (User, error) {
+	nickname = strings.TrimSpace(nickname)
+	if nickname == "" {
+		return User{}, fmt.Errorf("nickname is required")
+	}
+	bio = strings.TrimSpace(bio)
+	if len([]rune(bio)) > 200 {
+		bio = string([]rune(bio)[:200])
+	}
+	res, err := s.db.Exec(`UPDATE users SET nickname=?, bio=? WHERE id=?`, nickname, bio, userID)
+	if err != nil {
+		return User{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return User{}, ErrNotFound
+	}
+	return s.UserByID(userID)
+}
+
+func (s *Store) SetUserKeys(userID, publicKeyJWK, keyBackup string) (User, error) {
+	publicKeyJWK = strings.TrimSpace(publicKeyJWK)
+	if publicKeyJWK == "" {
+		return User{}, fmt.Errorf("public key is required")
+	}
+	keyBackup = strings.TrimSpace(keyBackup)
+	if keyBackup != "" {
+		_, err := s.db.Exec(`UPDATE users SET public_key_jwk=?, key_backup=?, key_updated_at=? WHERE id=?`,
+			publicKeyJWK, keyBackup, fmtTime(now()), userID)
+		if err != nil {
+			return User{}, err
+		}
+	} else {
+		_, err := s.db.Exec(`UPDATE users SET public_key_jwk=?, key_updated_at=? WHERE id=?`,
+			publicKeyJWK, fmtTime(now()), userID)
+		if err != nil {
+			return User{}, err
+		}
+	}
+	return s.UserByID(userID)
+}
+
+func (s *Store) ChangePassword(userID, newPassword, keyBackup string) (User, error) {
+	if len(newPassword) < 6 {
+		return User{}, fmt.Errorf("password must be at least 6 characters")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return User{}, err
+	}
+	if strings.TrimSpace(keyBackup) != "" {
+		_, err = s.db.Exec(`UPDATE users SET password_hash=?, must_change_password=0, key_backup=? WHERE id=?`,
+			string(hash), strings.TrimSpace(keyBackup), userID)
+	} else {
+		_, err = s.db.Exec(`UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?`,
+			string(hash), userID)
+	}
+	if err != nil {
+		return User{}, err
+	}
+	return s.UserByID(userID)
+}
+
+func (s *Store) DeleteUser(id string) error {
+	u, err := s.UserByID(id)
+	if err != nil {
+		return err
+	}
+	if u.IsDemo {
+		return fmt.Errorf("%w: demo user cannot be deleted", ErrForbidden)
+	}
+	_, _ = s.db.Exec(`DELETE FROM sessions WHERE user_id=?`, id)
+	res, err := s.db.Exec(`DELETE FROM users WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) Authenticate(identifier, password string) (User, error) {
+	idOrEmail := strings.ToLower(strings.TrimSpace(identifier))
+	idOrEmail = strings.TrimPrefix(idOrEmail, "@")
+	if idOrEmail == "" || password == "" {
+		return User{}, ErrUnauthorized
+	}
+	var userID, hash string
+	var isDemo int
+	err := s.db.QueryRow(`SELECT id, password_hash, is_demo FROM users WHERE email=? OR handle=?`, idOrEmail, idOrEmail).
+		Scan(&userID, &hash, &isDemo)
+	if err == sql.ErrNoRows {
+		return User{}, ErrUnauthorized
+	}
+	if err != nil {
+		return User{}, err
+	}
+	if isDemo == 1 {
+		return User{}, ErrUnauthorized
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
+		return User{}, ErrUnauthorized
+	}
+	_ = s.TouchLastSeen(userID)
+	return s.UserByID(userID)
+}
+
+func (s *Store) TouchLastSeen(userID string) error {
+	_, err := s.db.Exec(`UPDATE users SET last_seen_at=? WHERE id=?`, fmtTime(now()), userID)
+	return err
+}
+
+func (s *Store) UserByID(id string) (User, error) {
+	row := s.db.QueryRow(`
+SELECT u.id, u.handle, u.nickname, u.email, u.bio, u.must_change_password, u.is_demo,
+       u.public_key_jwk, u.key_backup, u.created_at, u.last_seen_at, p.updated_at
+FROM users u
+LEFT JOIN user_photos p ON p.user_id = u.id
+WHERE u.id=?`, id)
+	u, err := scanUser(row)
+	if err == sql.ErrNoRows {
+		return User{}, ErrNotFound
+	}
+	return u, err
+}
+
+func (s *Store) DemoUser() (User, error) {
+	row := s.db.QueryRow(`
+SELECT u.id, u.handle, u.nickname, u.email, u.bio, u.must_change_password, u.is_demo,
+       u.public_key_jwk, u.key_backup, u.created_at, u.last_seen_at, p.updated_at
+FROM users u
+LEFT JOIN user_photos p ON p.user_id = u.id
+WHERE u.is_demo=1 LIMIT 1`)
+	u, err := scanUser(row)
+	if err == sql.ErrNoRows {
+		return User{}, ErrNotFound
+	}
+	return u, err
+}
+
+func (s *Store) ListUsers() ([]User, error) {
+	rows, err := s.db.Query(`
+SELECT u.id, u.handle, u.nickname, u.email, u.bio, u.must_change_password, u.is_demo,
+       u.public_key_jwk, u.key_backup, u.created_at, u.last_seen_at, p.updated_at
+FROM users u
+LEFT JOIN user_photos p ON p.user_id = u.id
+ORDER BY u.is_demo DESC, u.nickname COLLATE NOCASE ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []User{}
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func scanUser(rs rowScanner) (User, error) {
+	var u User
+	var mustChange, isDemo int
+	var created, lastSeen string
+	var photoAt sql.NullString
+	if err := rs.Scan(
+		&u.ID, &u.Handle, &u.Nickname, &u.Email, &u.Bio, &mustChange, &isDemo,
+		&u.PublicKeyJWK, &u.KeyBackup, &created, &lastSeen, &photoAt,
+	); err != nil {
+		return User{}, err
+	}
+	u.MustChangePassword = mustChange != 0
+	u.IsDemo = isDemo != 0
+	u.CreatedAt = parseTime(created)
+	if lastSeen != "" {
+		t := parseTime(lastSeen)
+		if !t.IsZero() {
+			u.LastSeenAt = &t
+		}
+	}
+	if photoAt.Valid && strings.TrimSpace(photoAt.String) != "" {
+		t := parseTime(photoAt.String)
+		if !t.IsZero() {
+			u.HasPhoto = true
+			u.PhotoUpdatedAt = &t
+		}
+	}
+	return u, nil
+}
+
+func (s *Store) CreateSession(userID string, isController bool) (string, error) {
+	tok := newToken()
+	ts := now()
+	exp := ts.Add(30 * 24 * time.Hour)
+	ctrl := 0
+	if isController {
+		ctrl = 1
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO sessions(token, user_id, is_controller, created_at, expires_at) VALUES(?,?,?,?,?)`,
+		tok, userID, ctrl, fmtTime(ts), fmtTime(exp),
+	)
+	if err != nil {
+		return "", err
+	}
+	return tok, nil
+}
+
+func (s *Store) UserBySession(token string) (User, error) {
+	if token == "" {
+		return User{}, ErrUnauthorized
+	}
+	var userID, exp string
+	err := s.db.QueryRow(`SELECT user_id, expires_at FROM sessions WHERE token=? AND is_controller=0`, token).
+		Scan(&userID, &exp)
+	if err == sql.ErrNoRows {
+		return User{}, ErrUnauthorized
+	}
+	if err != nil {
+		return User{}, err
+	}
+	if parseTime(exp).Before(now()) {
+		_, _ = s.db.Exec(`DELETE FROM sessions WHERE token=?`, token)
+		return User{}, ErrUnauthorized
+	}
+	return s.UserByID(userID)
+}
+
+func (s *Store) ValidControllerSession(token string) bool {
+	if token == "" {
+		return false
+	}
+	var exp string
+	err := s.db.QueryRow(`SELECT expires_at FROM sessions WHERE token=? AND is_controller=1`, token).Scan(&exp)
+	if err != nil {
+		return false
+	}
+	if parseTime(exp).Before(now()) {
+		_, _ = s.db.Exec(`DELETE FROM sessions WHERE token=?`, token)
+		return false
+	}
+	return true
+}
+
+func (s *Store) DeleteSession(token string) {
+	if token == "" {
+		return
+	}
+	_, _ = s.db.Exec(`DELETE FROM sessions WHERE token=?`, token)
+}
+
+func (s *Store) Stats() (users, conversations, messages int) {
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&users)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM conversations`).Scan(&conversations)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE deleted=0`).Scan(&messages)
+	return
+}

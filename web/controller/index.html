@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MApp · Controller</title>
+  <link rel="icon" href="/static/icon-192.png" type="image/png" />
+  <link rel="stylesheet" href="/controller/static/app.css" />
+</head>
+<body>
+  <!-- LOGIN GATE -->
+  <section id="gate" class="gate">
+    <form id="gate-form" class="card gate-card">
+      <div class="brand-row">
+        <img src="/static/icon-192.png" alt="MApp" class="logo" />
+        <div>
+          <p class="eyebrow">MApp Hub</p>
+          <h1>Controller</h1>
+        </div>
+      </div>
+      <p class="muted">Sign in with <code>CONTROLLER_SECRET</code> to manage users, settings, and the automated virtual demo account.</p>
+      <label for="secret">Controller Secret</label>
+      <input id="secret" type="password" required autocomplete="current-password" placeholder="dev-secret" />
+      <button type="submit" class="btn primary full">Open Controller</button>
+      <p id="gate-error" class="error" hidden></p>
+    </form>
+  </section>
+
+  <!-- DASHBOARD -->
+  <section id="dash" class="dash" hidden>
+    <header class="topbar">
+      <div class="brand-row">
+        <img src="/static/icon-192.png" alt="MApp" class="logo sm" />
+        <div>
+          <p class="eyebrow">MApp Communication Hub</p>
+          <h1>Controller</h1>
+        </div>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><strong id="stat-users">0</strong><span>Users</span></div>
+        <div class="stat"><strong id="stat-online">0</strong><span>Online</span></div>
+        <div class="stat"><strong id="stat-convs">0</strong><span>Chats</span></div>
+        <div class="stat" title="Direct WebRTC P2P messages bypass the controller and are not counted here"><strong id="stat-msgs">0</strong><span>Relayed E2EE</span></div>
+      </div>
+
+      <div class="top-actions">
+        <a href="/" target="_blank" class="btn ghost">Open Messenger ↗</a>
+        <button type="button" id="btn-logout" class="btn ghost">Sign out</button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab active" data-tab="users">Users</button>
+      <button type="button" class="tab" data-tab="demo">Demo Account (Nova)</button>
+      <button type="button" class="tab" data-tab="settings">Settings & Architecture</button>
+    </nav>
+
+    <!-- USERS TAB -->
+    <div id="tab-users" class="panel">
+      <div class="users-grid">
+        <div class="card table-card">
+          <div class="card-head">
+            <h2>Registered Accounts</h2>
+            <span class="muted small">Click a row to edit</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>User</th>
+                  <th>Handle</th>
+                  <th>Email</th>
+                  <th>E2EE Key</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="users-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <form id="user-form" class="card form-card">
+          <h2 id="user-form-title">Add User</h2>
+          <input type="hidden" id="u-id" />
+          <label for="u-nick">Display name</label>
+          <input id="u-nick" required placeholder="Alex" />
+          <label for="u-handle">Handle</label>
+          <input id="u-handle" placeholder="alex (auto if blank)" />
+          <label for="u-email">Email</label>
+          <input id="u-email" type="email" required placeholder="alex@example.com" />
+          <label for="u-bio">Bio / Status</label>
+          <input id="u-bio" placeholder="Optional status" />
+          <label for="u-pw">Password <span id="u-pw-hint" class="muted small">(min 6 chars)</span></label>
+          <input id="u-pw" type="password" autocomplete="new-password" />
+          <label class="check-row" id="u-otp-wrap">
+            <input type="checkbox" id="u-otp" checked />
+            <span>Require password change on first login</span>
+          </label>
+          <p id="user-error" class="error" hidden></p>
+          <div class="form-actions">
+            <button type="submit" class="btn primary">Save</button>
+            <button type="button" id="btn-user-new" class="btn ghost">New</button>
+            <button type="button" id="btn-user-del" class="btn ghost danger" disabled>Delete</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- DEMO USER TAB -->
+    <div id="tab-demo" class="panel" hidden>
+      <div class="two-col">
+        <form id="demo-settings-form" class="card form-card">
+          <h2>Virtual Demo Companion</h2>
+          <p class="muted">The Go controller runs an automated E2EE user (<code>@nova</code>) with its own ECDH P-256 keypair so you can immediately test encrypted messaging, voice notes, photos, attachments, and reactions.</p>
+          <label class="check-row">
+            <input type="checkbox" id="s-demo-enabled" />
+            <span>Enable automated demo user & auto-replies</span>
+          </label>
+          <label for="s-demo-name">Demo Display Name</label>
+          <input id="s-demo-name" required />
+          <label for="s-demo-bio">Demo Bio</label>
+          <input id="s-demo-bio" required />
+          <p id="demo-set-ok" class="ok" hidden></p>
+          <div class="form-actions">
+            <button type="submit" class="btn primary">Save Demo Settings</button>
+          </div>
+        </form>
+
+        <form id="demo-send-form" class="card form-card">
+          <h2>Send Encrypted Message as Demo User</h2>
+          <p class="muted">Encrypts with ECDH P-256 + AES-256-GCM using the recipient's public key and pushes live via WebSocket.</p>
+          <label for="demo-target">Recipient</label>
+          <select id="demo-target" required></select>
+          <label for="demo-kind">Message Type</label>
+          <select id="demo-kind">
+            <option value="text">Text message</option>
+            <option value="photo">Generated E2EE Photo (PNG)</option>
+            <option value="voice">Synthesized E2EE Voice Note (WAV)</option>
+            <option value="file">Sample E2EE Attachment (TXT)</option>
+          </select>
+          <div id="demo-text-wrap">
+            <label for="demo-text">Message Text</label>
+            <textarea id="demo-text" rows="3" placeholder="Hello from the Go controller!"></textarea>
+          </div>
+          <p id="demo-send-ok" class="ok" hidden></p>
+          <p id="demo-send-err" class="error" hidden></p>
+          <div class="form-actions">
+            <button type="submit" class="btn primary">Send Encrypted</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- SETTINGS TAB -->
+    <div id="tab-settings" class="panel" hidden>
+      <div class="two-col">
+        <form id="settings-form" class="card form-card">
+          <h2>Registration & Local AI (PocketAI · Ministral 3 3B)</h2>
+          <label class="check-row">
+            <input type="checkbox" id="s-allow-reg" />
+            <span>Allow users to self-register through the MApp web/mobile app</span>
+          </label>
+          <p class="muted small">When unchecked, only accounts added in this Controller dashboard can sign in.</p>
+
+          <hr style="border:0;border-top:1px solid var(--border);margin:18px 0" />
+
+          <label class="check-row">
+            <input type="checkbox" id="s-ai-enabled" />
+            <span>Enable Controller PocketAI Proxy & AI-powered Nova Demo replies</span>
+          </label>
+          <p class="muted small">Optional hub-side local LLM (e.g. PocketAI / PocketPal / Ollama / llama-server running <code>Ministral-3-3B-Instruct-2512</code>). Users can also connect directly from their browser to their own local PocketAI with zero server plaintext.</p>
+
+          <label for="s-ai-url">PocketAI Base URL</label>
+          <input id="s-ai-url" placeholder="http://127.0.0.1:8080/v1" />
+
+          <label for="s-ai-model">Model ID</label>
+          <input id="s-ai-model" placeholder="Ministral-3-3B-Instruct-2512" />
+
+          <label for="s-ai-key">API / Access Key (optional)</label>
+          <input id="s-ai-key" type="password" autocomplete="off" placeholder="Leave blank to keep existing" />
+
+          <p id="set-ok" class="ok" hidden></p>
+          <p id="set-err" class="error" hidden></p>
+          <div class="form-actions">
+            <button type="submit" class="btn primary">Save Settings</button>
+            <button type="button" id="btn-ai-ctrl-test" class="btn ghost">Test PocketAI</button>
+          </div>
+        </form>
+
+        <div class="card form-card">
+          <h2>Transport & Privacy Status</h2>
+          <ul class="status-list">
+            <li><strong>Direct P2P Bypass:</strong> Active via WebRTC DataChannels (<code>mapp-p2p</code>). Controller only exchanges SDP/ICE signaling.</li>
+            <li><strong>End-to-End Encryption:</strong> ECDH P-256 + HKDF-SHA256 + AES-256-GCM. Relay messages are stored strictly as opaque ciphertext.</li>
+            <li><strong>Voice-to-Text:</strong> On-device Web Speech API always enabled; Server Whisper: <span id="whisper-status" class="pill">checking…</span></li>
+            <li><strong>Animated GIFs:</strong> Disabled by design.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script src="/controller/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#0b1117" />
+  <script>
+    try {
+      var t = localStorage.getItem("mapp-theme");
+      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  </script>
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="MApp" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>MApp · Private P2P Messenger</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/static/icon-192.png" type="image/png" />
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <!-- AUTH GATE -->
+  <section id="auth-view" class="gate">
+    <div class="gate-bg" aria-hidden="true"></div>
+    <div class="gate-card">
+      <div class="gate-top-tools">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="de">DE</button>
+        </div>
+        <button type="button" class="icon-btn" data-theme-toggle aria-label="Toggle theme" title="Toggle theme">
+          <span class="ico-theme"></span>
+        </button>
+      </div>
+
+      <div class="gate-brand">
+        <img src="/static/icon-192.png" alt="MApp" class="brand-logo" />
+        <div>
+          <h1 class="brand-title">MApp</h1>
+          <p class="brand-sub" data-i18n="tagline">Private Point-to-Point Messenger</p>
+        </div>
+      </div>
+
+      <div class="gate-pills">
+        <span class="pill pill-p2p">⚡ Direct P2P</span>
+        <span class="pill pill-e2ee">🔒 ECDH E2EE</span>
+      </div>
+
+      <!-- Login Form -->
+      <form id="login-form" class="auth-form">
+        <h2 data-i18n="signIn">Sign in</h2>
+        <label for="login-ident" data-i18n="emailOrHandle">Email or @handle</label>
+        <input id="login-ident" type="text" required autocomplete="username" placeholder="you@example.com or @alex" />
+        <label for="login-pw" data-i18n="password">Password</label>
+        <input id="login-pw" type="password" required autocomplete="current-password" />
+        <button type="submit" class="btn primary full" data-i18n="enter">Continue</button>
+        <p id="login-error" class="form-error" hidden></p>
+        <div class="gate-footer-links">
+          <button type="button" id="btn-to-register" class="btn ghost full" data-i18n="switchToRegister">New here? Create an account</button>
+          <button type="button" class="btn ghost full install-open" data-i18n="addApp">Add App</button>
+        </div>
+      </form>
+
+      <!-- Register Form -->
+      <form id="register-form" class="auth-form" hidden>
+        <h2 data-i18n="register">Create account</h2>
+        <label for="reg-nick" data-i18n="nickname">Display name</label>
+        <input id="reg-nick" type="text" required autocomplete="name" placeholder="Alex" />
+        <label for="reg-handle" data-i18n="handle">Handle (optional)</label>
+        <input id="reg-handle" type="text" autocomplete="nickname" placeholder="alex" />
+        <label for="reg-email" data-i18n="email">Email</label>
+        <input id="reg-email" type="email" required autocomplete="email" placeholder="alex@example.com" />
+        <label for="reg-pw" data-i18n="password">Password</label>
+        <input id="reg-pw" type="password" required minlength="6" autocomplete="new-password" />
+        <button type="submit" class="btn primary full" data-i18n="createAccount">Create encrypted account</button>
+        <p id="reg-error" class="form-error" hidden></p>
+        <div class="gate-footer-links">
+          <button type="button" id="btn-to-login" class="btn ghost full" data-i18n="switchToLogin">Already have an account? Sign in</button>
+        </div>
+      </form>
+
+      <!-- One-time Password Change Form -->
+      <form id="pw-form" class="auth-form" hidden>
+        <h2 data-i18n="changePwTitle">Set your password</h2>
+        <p class="muted" data-i18n="changePwLede">The controller assigned a one-time password. Choose a personal password to secure your E2EE keys.</p>
+        <label for="pw-new" data-i18n="newPassword">New password</label>
+        <input id="pw-new" type="password" required minlength="6" autocomplete="new-password" />
+        <label for="pw-confirm" data-i18n="confirmPassword">Confirm password</label>
+        <input id="pw-confirm" type="password" required minlength="6" autocomplete="new-password" />
+        <button type="submit" class="btn primary full" data-i18n="save">Save</button>
+        <p id="pw-error" class="form-error" hidden></p>
+      </form>
+    </div>
+  </section>
+
+  <!-- MAIN MESSENGER APP -->
+  <section id="app-view" class="app-shell" hidden>
+    <!-- SIDEBAR -->
+    <aside id="sidebar" class="sidebar">
+      <header class="sidebar-header">
+        <button type="button" id="btn-my-profile" class="me-chip" title="Profile">
+          <div id="me-avatar" class="avatar sm"></div>
+          <div class="me-meta">
+            <strong id="me-name">MApp</strong>
+            <span id="me-handle" class="muted">@me</span>
+          </div>
+        </button>
+        <div class="sidebar-actions">
+          <div class="lang-switch compact" role="group">
+            <button type="button" class="lang-btn" data-lang="en">EN</button>
+            <button type="button" class="lang-btn" data-lang="de">DE</button>
+          </div>
+          <button type="button" id="btn-ai-settings" class="icon-btn ai-btn" aria-label="Local AI settings" data-i18n-title="aiTitle" title="Local AI · PocketAI (Ministral 3 3B)">
+            ✨
+          </button>
+          <button type="button" class="icon-btn" data-theme-toggle aria-label="Toggle theme" title="Theme">
+            <span class="ico-theme"></span>
+          </button>
+          <button type="button" class="icon-btn install-open" aria-label="Install app" data-i18n-title="addApp" title="Add App">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
+          </button>
+          <button type="button" id="btn-logout" class="icon-btn" aria-label="Sign out" data-i18n-title="signOut" title="Sign out">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="search-wrap">
+        <svg class="search-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="search-input" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Search chats or people…" autocomplete="off" />
+      </div>
+
+      <nav class="side-tabs" role="tablist">
+        <button type="button" class="side-tab active" data-side-tab="chats" role="tab" aria-selected="true">
+          <span data-i18n="chats">Chats</span>
+          <span id="total-unread" class="badge" hidden>0</span>
+        </button>
+        <button type="button" class="side-tab" data-side-tab="contacts" role="tab" aria-selected="false">
+          <span data-i18n="contacts">Contacts</span>
+          <span id="contacts-count" class="badge subtle">0</span>
+        </button>
+      </nav>
+
+      <div id="chat-list" class="list-pane"></div>
+      <div id="contact-list" class="list-pane" hidden></div>
+
+      <footer class="sidebar-footer">
+        <span class="ws-dot" id="ws-dot"></span>
+        <span id="ws-label" class="muted">E2EE Active</span>
+      </footer>
+    </aside>
+
+    <!-- CHAT MAIN PANE -->
+    <main id="chat-pane" class="chat-pane">
+      <!-- Empty State -->
+      <div id="empty-state" class="empty-state">
+        <div class="empty-orb">
+          <img src="/static/icon-192.png" alt="MApp" />
+        </div>
+        <h2 data-i18n="selectChatTitle">MApp Encrypted Messaging</h2>
+        <p class="muted" data-i18n="selectChatSub">Direct Point-to-Point when both peers are online, with End-to-End Encrypted relay fallback.</p>
+        <div class="empty-chips">
+          <span class="pill pill-p2p">⚡ WebRTC P2P Bypass</span>
+          <span class="pill pill-e2ee">🔒 ECDH P-256 + AES-256-GCM</span>
+          <span class="pill">🎙️ Voice-to-Text</span>
+          <span class="pill">📹 HD Video Calls</span>
+        </div>
+      </div>
+
+      <!-- Active Conversation -->
+      <div id="active-chat" class="active-chat" hidden>
+        <header class="chat-header">
+          <button type="button" id="btn-back" class="icon-btn mobile-only" aria-label="Back">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <div id="peer-avatar" class="avatar sm"></div>
+          <div class="peer-info">
+            <div class="peer-name-row">
+              <strong id="peer-name">Contact</strong>
+              <span id="peer-demo-tag" class="demo-tag" hidden>Demo</span>
+            </div>
+            <span id="peer-status" class="peer-status">Offline</span>
+          </div>
+
+          <button type="button" id="btn-transport-pill" class="transport-pill relay" title="Encryption & Transport Info">
+            <span class="tp-dot"></span>
+            <span id="tp-label">Encrypted Relay</span>
+            <span class="tp-lock">🔒</span>
+          </button>
+
+          <div class="header-call-actions">
+            <button type="button" id="btn-ai-summary" class="icon-btn ai-btn" data-i18n-title="aiSummarize" title="Summarize chat">
+              ✨
+            </button>
+            <button type="button" id="btn-call-audio" class="icon-btn" data-i18n-title="callAudio" title="Audio call">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72 12.84 12.84 0 00.7 2.81 2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45 12.84 12.84 0 002.81.7A2 2 0 0122 16.92z"/></svg>
+            </button>
+            <button type="button" id="btn-call-video" class="icon-btn" data-i18n-title="callVideo" title="Video call">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- Drag & Drop Overlay -->
+        <div id="drop-overlay" class="drop-overlay" hidden>
+          <div class="drop-card">
+            <span class="drop-ico">🔒</span>
+            <p data-i18n="dropFiles">Drop to send encrypted</p>
+          </div>
+        </div>
+
+        <!-- Messages -->
+        <div id="messages-scroll" class="messages-scroll">
+          <div id="messages-list" class="messages-list"></div>
+          <div id="typing-indicator" class="typing-row" hidden>
+            <div class="typing-bubble">
+              <span></span><span></span><span></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Reply / Edit Bar -->
+        <div id="composer-context" class="composer-context" hidden>
+          <div class="ctx-accent"></div>
+          <div class="ctx-body">
+            <strong id="ctx-title">Replying to</strong>
+            <span id="ctx-preview" class="muted"></span>
+          </div>
+          <button type="button" id="ctx-cancel" class="icon-btn xs" aria-label="Cancel">✕</button>
+        </div>
+
+        <!-- Local AI Proposals / Draft Completion Bar (PocketAI · Ministral 3 3B) -->
+        <div id="ai-spark-bar" class="ai-spark-bar" hidden>
+          <div class="ai-spark-head">
+            <span id="ai-spark-status" class="ai-spark-label">✨ Ministral 3 3B</span>
+            <div class="ai-spark-tools">
+              <button type="button" id="btn-ai-retry" class="ai-mini-btn" data-i18n="aiRetry">Retry</button>
+              <button type="button" id="btn-ai-dismiss" class="icon-btn xs" aria-label="Close">✕</button>
+            </div>
+          </div>
+          <div id="ai-chips" class="ai-chips"></div>
+          <div id="ai-completion-box" class="ai-completion-box" hidden>
+            <p id="ai-completion-text"></p>
+            <button type="button" id="btn-ai-accept" class="btn primary xs-btn" data-i18n="aiAccept">Accept</button>
+          </div>
+        </div>
+
+        <!-- Curated Emoji Picker (No animated GIFs) -->
+        <div id="emoji-picker" class="emoji-picker" hidden>
+          <div id="emoji-cats" class="emoji-cats"></div>
+          <div id="emoji-grid" class="emoji-grid"></div>
+        </div>
+
+        <!-- Composer Error Toast -->
+        <div id="chat-toast" class="chat-toast" hidden></div>
+
+        <!-- Composer Bar -->
+        <footer class="composer-wrap">
+          <div id="composer-main" class="composer">
+            <button type="button" id="btn-emoji" class="icon-btn" aria-label="Emoji" title="Emoji">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+            </button>
+            <button type="button" id="btn-attach" class="icon-btn" aria-label="Attach file" title="Attach file">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+            <input id="file-input" type="file" hidden />
+            <button type="button" id="btn-camera" class="icon-btn" aria-label="Camera" title="Camera (Photo & Video)">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            </button>
+
+            <textarea id="msg-input" rows="1" data-i18n-placeholder="composePlaceholder" placeholder="Write an encrypted message…"></textarea>
+
+            <button type="button" id="btn-ai-compose" class="icon-btn ai-btn" aria-label="Local AI suggest or complete" data-i18n-title="aiSuggestBtn" title="Suggest replies or complete draft (Alt+Space)">
+              ✨
+            </button>
+
+            <button type="button" id="btn-voice-or-send" class="send-fab mic-mode" aria-label="Voice or Send">
+              <svg class="ico-mic" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+              <svg class="ico-send" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            </button>
+          </div>
+
+          <!-- Voice Recording Bar -->
+          <div id="voice-rec-bar" class="voice-rec-bar" hidden>
+            <button type="button" id="btn-rec-cancel" class="icon-btn danger" aria-label="Discard recording">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+            </button>
+            <div class="rec-live-dot"></div>
+            <span id="rec-timer" class="rec-timer">0:00</span>
+            <canvas id="rec-wave" class="rec-wave" width="180" height="32"></canvas>
+            <span id="rec-live-transcript" class="rec-transcript" hidden></span>
+            <button type="button" id="btn-rec-send" class="send-fab send-mode" aria-label="Send voice note">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            </button>
+          </div>
+        </footer>
+      </div>
+    </main>
+  </section>
+
+  <!-- MODAL: SECURITY & P2P TRANSPORT INSPECTOR -->
+  <dialog id="security-dialog" class="modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 data-i18n="securityTitle">Encryption & Connection</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+      <div class="sec-section">
+        <div class="sec-row">
+          <span class="sec-label" data-i18n="transportHeading">Live Transport</span>
+          <span id="sec-transport-badge" class="pill pill-p2p">⚡ Direct P2P</span>
+        </div>
+        <p id="sec-transport-desc" class="muted"></p>
+        <div id="sec-ice-grid" class="ice-grid">
+          <div><small>Local ICE</small><strong id="ice-local">-</strong></div>
+          <div><small>Remote ICE</small><strong id="ice-remote">-</strong></div>
+          <div><small>Latency</small><strong id="ice-rtt">-</strong></div>
+          <div><small>P2P Data</small><strong id="ice-bytes">0 B</strong></div>
+        </div>
+        <button type="button" id="btn-retry-p2p" class="btn ghost full" data-i18n="retryP2P">Reconnect Direct P2P</button>
+      </div>
+      <div class="sec-section">
+        <span class="sec-label" data-i18n="safetyNumber">Safety Number (ECDH P-256)</span>
+        <div id="sec-safety-number" class="safety-grid"></div>
+        <p class="muted small" data-i18n="safetyHint">Compare these 60 digits with your contact to verify End-to-End Encryption.</p>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: CAMERA PHOTO & VIDEO CAPTURE -->
+  <dialog id="camera-dialog" class="modal camera-modal">
+    <div class="modal-card camera-card">
+      <div class="modal-head">
+        <h3 data-i18n="cameraTitle">Camera</h3>
+        <div class="cam-mode-switch">
+          <button type="button" class="cam-mode-btn active" data-cam-mode="photo" data-i18n="takePhoto">Photo</button>
+          <button type="button" class="cam-mode-btn" data-cam-mode="video" data-i18n="recordVideo">Video</button>
+        </div>
+        <button type="button" class="icon-btn xs" id="cam-close">✕</button>
+      </div>
+      <div class="cam-stage">
+        <video id="cam-preview" autoplay playsinline muted></video>
+        <img id="cam-photo-preview" alt="" hidden />
+        <video id="cam-video-preview" controls playsinline hidden></video>
+        <span id="cam-rec-badge" class="cam-rec-badge" hidden>● 0:00</span>
+      </div>
+      <div class="cam-caption-wrap" id="cam-caption-wrap" hidden>
+        <input id="cam-caption" type="text" placeholder="Add a caption (encrypted)…" />
+      </div>
+      <div class="cam-controls">
+        <button type="button" id="cam-flip" class="btn ghost" data-i18n="flipCamera">Flip</button>
+        <button type="button" id="cam-shutter" class="shutter-btn" aria-label="Capture"></button>
+        <button type="button" id="cam-retake" class="btn ghost" hidden data-i18n="retake">Retake</button>
+        <button type="button" id="cam-send" class="btn primary" hidden data-i18n="sendCapture">Send</button>
+      </div>
+      <p id="cam-error" class="form-error" hidden></p>
+    </div>
+  </dialog>
+
+  <!-- MODAL: PROFILE -->
+  <dialog id="profile-dialog" class="modal">
+    <form id="profile-form" class="modal-card">
+      <div class="modal-head">
+        <h3 data-i18n="profileTitle">Your Profile</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+      <div class="profile-photo-row">
+        <div id="prof-avatar" class="avatar lg"></div>
+        <div class="profile-photo-btns">
+          <button type="button" id="btn-prof-photo" class="btn ghost" data-i18n="uploadPhoto">Upload or take photo</button>
+          <button type="button" id="btn-prof-photo-del" class="btn ghost danger" data-i18n="removePhoto">Remove photo</button>
+          <input id="prof-photo-input" type="file" accept="image/jpeg,image/png,image/webp" hidden />
+        </div>
+      </div>
+      <label for="prof-nick" data-i18n="nickname">Display name</label>
+      <input id="prof-nick" type="text" required />
+      <label for="prof-bio" data-i18n="bio">Status / Bio</label>
+      <input id="prof-bio" type="text" maxlength="200" placeholder="Available · P2P Encrypted" />
+      <p id="prof-error" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
+        <button type="submit" class="btn primary" data-i18n="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: E2EE KEY UNLOCK (second device login) -->
+  <dialog id="unlock-dialog" class="modal">
+    <form id="unlock-form" class="modal-card">
+      <div class="modal-head">
+        <h3 data-i18n="keyUnlockTitle">Unlock your E2EE Keys</h3>
+      </div>
+      <p class="muted" data-i18n="keyUnlockLede">Enter your account password to decrypt your identity key on this device.</p>
+      <label for="unlock-pw" data-i18n="password">Password</label>
+      <input id="unlock-pw" type="password" required autocomplete="current-password" />
+      <p id="unlock-error" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="submit" class="btn primary full" data-i18n="unlock">Unlock</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: PWA INSTALL (iPhone / Android / Desktop) -->
+  <dialog id="install-dialog" class="modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 data-i18n="installTitle">Install MApp</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+      <p class="muted" data-i18n="installLede">Run MApp like a native iPhone or Android app straight from your home screen.</p>
+      <button type="button" id="install-now-btn" class="btn primary full" hidden data-i18n="installNow">Install now</button>
+      <ul class="install-steps">
+        <li data-i18n="installIOS">On iPhone / iPad (Safari): tap the Share button (↑) at the bottom, then choose “Add to Home Screen”.</li>
+        <li data-i18n="installAndroid">On Android (Chrome): tap the browser menu (⋮) and choose “Install app” or “Add to Home screen”.</li>
+        <li data-i18n="installDesktop">On Desktop (Chrome / Edge): click the install icon in the address bar.</li>
+      </ul>
+    </div>
+  </dialog>
+
+  <!-- MODAL: LIGHTBOX -->
+  <dialog id="lightbox-dialog" class="modal lightbox-modal">
+    <div class="lightbox-wrap">
+      <div class="lightbox-top">
+        <a id="lightbox-download" class="btn ghost" download>Download</a>
+        <button type="button" class="icon-btn" data-close-modal>✕</button>
+      </div>
+      <img id="lightbox-img" alt="" />
+    </div>
+  </dialog>
+
+  <!-- MODAL: INCOMING CALL -->
+  <dialog id="incoming-call-dialog" class="modal">
+    <div class="modal-card call-ring-card">
+      <div id="ring-avatar" class="avatar xl ring-pulse"></div>
+      <h3 id="ring-name">Caller</h3>
+      <p id="ring-kind" class="muted">Incoming encrypted call</p>
+      <div class="ring-actions">
+        <button type="button" id="btn-call-decline" class="btn danger round-lg" data-i18n="decline">Decline</button>
+        <button type="button" id="btn-call-accept" class="btn primary round-lg" data-i18n="accept">Accept</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ACTIVE CALL OVERLAY -->
+  <div id="call-overlay" class="call-overlay" hidden>
+    <div class="call-top-bar">
+      <div>
+        <strong id="call-peer-name">Call</strong>
+        <span id="call-status" class="muted">Connecting…</span>
+      </div>
+      <span id="call-timer" class="call-timer">00:00</span>
+    </div>
+    <div class="call-media-stage">
+      <video id="call-remote" autoplay playsinline></video>
+      <div id="call-audio-stage" class="call-audio-stage" hidden>
+        <div id="call-peer-avatar" class="avatar xl ring-pulse"></div>
+      </div>
+      <video id="call-local" class="call-local-pip" autoplay playsinline muted></video>
+    </div>
+    <div class="call-controls">
+      <button type="button" id="btn-call-mute" class="call-btn" title="Mute">🎙️</button>
+      <button type="button" id="btn-call-cam" class="call-btn" title="Camera">📹</button>
+      <button type="button" id="btn-call-screen" class="call-btn" title="Share screen">🖥️</button>
+      <button type="button" id="btn-call-hangup" class="call-btn hangup" title="End call">📞</button>
+    </div>
+  </div>
+
+  <!-- MODAL: LOCAL AI SETTINGS (PocketAI · Ministral 3 3B) -->
+  <dialog id="ai-settings-dialog" class="modal">
+    <form id="ai-settings-form" class="modal-card">
+      <div class="modal-head">
+        <h3 data-i18n="aiTitle">Local AI · PocketAI (Ministral 3 3B)</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+      <p class="muted small" data-i18n="aiLede">Run private reply proposals, draft completions, and chat summaries using your local PocketAI Ministral 3 3B model.</p>
+
+      <label class="check-row">
+        <input type="checkbox" id="ai-enabled" />
+        <span data-i18n="aiEnable">Enable Local AI Assistant</span>
+      </label>
+
+      <label class="check-row">
+        <input type="checkbox" id="ai-autosuggest" />
+        <span data-i18n="aiAutoSuggest">Auto-suggest replies when a new message arrives</span>
+      </label>
+
+      <label for="ai-preset" data-i18n="aiPreset">Quick Preset</label>
+      <div class="ai-preset-row">
+        <button type="button" class="pill preset-btn" data-ai-preset="pocketai_local">PocketAI Local</button>
+        <button type="button" class="pill preset-btn" data-ai-preset="pocketai_phone">PocketAI Phone</button>
+        <button type="button" class="pill preset-btn" data-ai-preset="ollama_local">Ollama</button>
+        <button type="button" class="pill preset-btn" data-ai-preset="controller_proxy">Controller Proxy</button>
+      </div>
+
+      <label for="ai-mode" data-i18n="aiRoute">Connection Mode</label>
+      <select id="ai-mode">
+        <option value="direct" data-i18n="aiRouteDirect">Direct Local (Browser → PocketAI · Zero server plaintext)</option>
+        <option value="controller" data-i18n="aiRouteController">Via Controller Proxy (solves HTTPS / iOS mixed-content)</option>
+      </select>
+
+      <div id="ai-direct-fields">
+        <label for="ai-url" data-i18n="aiBaseUrl">PocketAI Base URL</label>
+        <input id="ai-url" type="text" placeholder="http://127.0.0.1:8080/v1" />
+        <label for="ai-model" data-i18n="aiModel">Model ID</label>
+        <input id="ai-model" type="text" list="ai-model-list" placeholder="Ministral-3-3B-Instruct-2512" />
+        <datalist id="ai-model-list">
+          <option value="Ministral-3-3B-Instruct-2512"></option>
+          <option value="ministral-3:3b"></option>
+          <option value="Ministral-3-3B-Instruct-2512-Q4_K_M"></option>
+        </datalist>
+        <label for="ai-key" data-i18n="aiApiKey">Access / API Key (optional)</label>
+        <input id="ai-key" type="password" autocomplete="off" placeholder="Optional Bearer key" />
+      </div>
+
+      <div class="ai-test-row">
+        <button type="button" id="btn-ai-test" class="btn ghost full" data-i18n="aiTestBtn">Test Connection & Detect Models</button>
+      </div>
+      <p id="ai-test-ok" class="form-ok" hidden></p>
+      <p id="ai-test-err" class="form-error" hidden></p>
+
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
+        <button type="submit" class="btn primary" data-i18n="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: CHAT SUMMARY -->
+  <dialog id="ai-summary-dialog" class="modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 data-i18n="aiSummaryTitle">Local AI Chat Summary</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+      <div id="ai-summary-meta" class="ai-summary-meta"></div>
+      <div id="ai-summary-body" class="ai-summary-body"></div>
+      <p id="ai-summary-err" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-ai-summary-regen" class="btn ghost" data-i18n="aiRetry">Retry</button>
+        <button type="button" id="btn-ai-summary-copy" class="btn primary" data-i18n="aiCopySummary">Copy summary</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/static/i18n.js"></script>
+  <script src="/static/db.js"></script>
+  <script src="/static/crypto.js"></script>
+  <script src="/static/p2p.js"></script>
+  <script src="/static/ai.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
