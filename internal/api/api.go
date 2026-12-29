@@ -99,6 +99,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/{id}/media", s.handleUploadMedia)
 	mux.HandleFunc("GET /api/conversations/{id}/media/{mediaId}", s.handleGetMedia)
 	mux.HandleFunc("POST /api/transcribe", s.handleTranscribe)
+	mux.HandleFunc("GET /api/link-preview", s.handleLinkPreview)
 	mux.HandleFunc("GET /api/ai/status", s.handleAIStatus)
 	mux.HandleFunc("POST /api/ai/assist", s.handleAIAssist)
 
@@ -546,9 +547,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	members, _ := s.Store.ConversationMemberIDs(convID)
 	for _, mid := range members {
-		if mid != u.ID {
-			s.Hub.SendToUser(mid, hub.Envelope{Type: "messageNew", Data: msg})
-		}
+		s.Hub.SendToUser(mid, hub.Envelope{Type: "messageNew", Data: msg})
 		if s.Demo != nil && mid == s.Demo.UserID() {
 			s.Demo.HandleIncoming(convID, u, msg)
 		}

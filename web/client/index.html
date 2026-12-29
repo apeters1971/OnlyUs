@@ -7,7 +7,9 @@
   <script>
     try {
       var t = localStorage.getItem("mapp-theme");
-      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+      if (t === "light" || t === "dark" || t === "black" || t === "metallic" || t === "blue") {
+        document.documentElement.dataset.theme = t;
+      }
     } catch (e) {}
   </script>
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -236,6 +238,17 @@
               <span></span><span></span><span></span>
             </div>
           </div>
+        </div>
+
+        <!-- Prefetched Link Preview Draft Bar -->
+        <div id="composer-link-preview" class="composer-link-preview" hidden>
+          <div id="clp-thumb" class="clp-thumb" hidden></div>
+          <div class="clp-body">
+            <span id="clp-site" class="clp-site"></span>
+            <strong id="clp-title"></strong>
+            <span id="clp-desc" class="muted"></span>
+          </div>
+          <button type="button" id="clp-dismiss" class="icon-btn xs" aria-label="Remove link preview">✕</button>
         </div>
 
         <!-- Reply / Edit Bar -->
@@ -637,6 +650,36 @@
       </div>
     </div>
   </dialog>
+
+  <!-- COLOUR MODEL / THEME MENU POPOVER -->
+  <div id="theme-menu" class="theme-menu" hidden role="menu" aria-label="Colour model">
+    <div class="theme-menu-head" data-i18n="themeMenuTitle">Colour Model</div>
+    <button type="button" class="theme-opt" data-theme-pick="dark" role="menuitemradio">
+      <span class="theme-swatch sw-dark"></span>
+      <span class="theme-opt-name" data-i18n="themeDark">Emerald Dark</span>
+      <span class="theme-check">✓</span>
+    </button>
+    <button type="button" class="theme-opt" data-theme-pick="black" role="menuitemradio">
+      <span class="theme-swatch sw-black"></span>
+      <span class="theme-opt-name" data-i18n="themeBlack">Very Black</span>
+      <span class="theme-check">✓</span>
+    </button>
+    <button type="button" class="theme-opt" data-theme-pick="metallic" role="menuitemradio">
+      <span class="theme-swatch sw-metallic"></span>
+      <span class="theme-opt-name" data-i18n="themeMetallic">Metallic</span>
+      <span class="theme-check">✓</span>
+    </button>
+    <button type="button" class="theme-opt" data-theme-pick="blue" role="menuitemradio">
+      <span class="theme-swatch sw-blue"></span>
+      <span class="theme-opt-name" data-i18n="themeBlue">Bluish</span>
+      <span class="theme-check">✓</span>
+    </button>
+    <button type="button" class="theme-opt" data-theme-pick="light" role="menuitemradio">
+      <span class="theme-swatch sw-light"></span>
+      <span class="theme-opt-name" data-i18n="themeLight">Light</span>
+      <span class="theme-check">✓</span>
+    </button>
+  </div>
 
   <script src="/static/i18n.js"></script>
   <script src="/static/db.js"></script>

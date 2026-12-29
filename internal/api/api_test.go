@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
@@ -477,4 +479,93 @@ func TestGroupE2EEReceiptsAndP2POnlyMode(t *testing.T) {
 		t.Fatalf("expected 201 Created after re-enabling server relay, got %d", okAgain.StatusCode)
 	}
 	okAgain.Body.Close()
+}
+
+func TestLinkPreviewEndpointAndSSRFProtection(t *testing.T) {
+	// 1. Verify SSRF IP filter blocks loopback, LAN, link-local, metadata IPs
+	for _, blocked := range []string{"127.0.0.1", "10.0.0.1", "172.16.0.5", "192.168.1.10", "169.254.169.254", "::1", "fe80::1"} {
+		if isPublicIP(net.ParseIP(blocked)) {
+			t.Fatalf("expected %s to be blocked by SSRF filter", blocked)
+		}
+	}
+	if !isPublicIP(net.ParseIP("93.184.216.34")) {
+		t.Fatalf("expected public IP to be allowed")
+	}
+
+	// 2. Verify YouTube URL parsing across formats
+	ytCases := map[string]string{
+		"https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s": "dQw4w9WgXcQ",
+		"https://youtu.be/dQw4w9WgXcQ":                      "dQw4w9WgXcQ",
+		"https://m.youtube.com/shorts/dQw4w9WgXcQ":          "dQw4w9WgXcQ",
+		"https://www.youtube.com/live/dQw4w9WgXcQ":          "dQw4w9WgXcQ",
+		"https://example.com/watch?v=dQw4w9WgXcQ":           "",
+	}
+	for raw, want := range ytCases {
+		u, _ := url.Parse(raw)
+		if got := extractYouTubeID(u); got != want {
+			t.Fatalf("extractYouTubeID(%q) = %q, want %q", raw, got, want)
+		}
+	}
+
+	// 3. End-to-end OpenGraph + thumbnail downscale test via /api/link-preview
+	pngBytes := demo.GenerateDemoPhotoPNG()
+	mockPage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/thumb.png" {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><head>
+			<meta property="og:title" content="DirectApp &amp; Private P2P" />
+			<meta property="og:description" content="Encrypted direct messaging without middlemen." />
+			<meta property="og:site_name" content="DirectBlog" />
+			<meta property="og:image" content="/thumb.png" />
+		</head><body>ok</body></html>`))
+	}))
+	defer mockPage.Close()
+
+	prevOverride := linkPreviewClientOverride
+	linkPreviewClientOverride = mockPage.Client()
+	defer func() { linkPreviewClientOverride = prevOverride }()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	h := hub.New()
+	bot, _ := demo.Ensure(st, h)
+	srv := New(st, h, bot, Options{ControllerSecret: "top-secret"}, nil, nil)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	_, pub, _ := demo.GenerateKeyPair()
+	reg, _ := json.Marshal(map[string]any{
+		"nickname": "LinkUser", "email": "link@direct.test", "password": "password123", "publicKeyJwk": pub,
+	})
+	r, _ := client.Post(ts.URL+"/api/register", "application/json", bytes.NewReader(reg))
+	r.Body.Close()
+
+	res, err := client.Get(ts.URL + "/api/link-preview?url=" + url.QueryEscape(mockPage.URL+"/article"))
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("link-preview failed: %v status=%d", err, res.StatusCode)
+	}
+	var out struct {
+		Preview LinkPreview `json:"preview"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&out)
+	res.Body.Close()
+
+	if out.Preview.Title != "DirectApp & Private P2P" {
+		t.Fatalf("unexpected title: %q", out.Preview.Title)
+	}
+	if out.Preview.SiteName != "DirectBlog" {
+		t.Fatalf("unexpected siteName: %q", out.Preview.SiteName)
+	}
+	if len(out.Preview.ImageData) < 100 || out.Preview.ImageData[:23] != "data:image/jpeg;base64," {
+		t.Fatalf("expected compact inline JPEG data URI thumbnail, got prefix %q", out.Preview.ImageData)
+	}
 }

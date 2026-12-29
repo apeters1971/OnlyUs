@@ -34,7 +34,16 @@
   let decryptedCache = new Map(); // msgId -> payload
   let mediaUrlCache = new Map();  // mediaId -> objectURL
   let pendingP2PMedia = new Map(); // mediaId -> Uint8Array (arrived before msg)
+  let pendingP2PAcks = new Map();  // `${msgId}:${peerId}` -> timeoutId (detects zombie P2P channels!)
   let expandedDeliveryMsgIds = new Set(); // msgIds whose 3-stage delivery card is expanded
+  // Link preview composer prefetch state
+  let linkPreviewCache = new Map();       // url -> LinkPreview | null
+  let dismissedPreviewUrls = new Set();   // urls user explicitly dismissed via ✕
+  let draftLinkPreview = null;            // currently attached LinkPreview
+  let draftPreviewUrl = "";
+  let draftPreviewTimer = null;
+  let draftPreviewAbort = null;
+  let draftPreviewPromise = null;
   let typingPeers = new Map(); // convId -> timeoutId
   let peerReadAt = new Map();  // convId -> ISO string
   let sideTab = "chats";
@@ -173,17 +182,76 @@
     return "p2p_" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
   }
 
-  // --- Theme & Language ---
-  function toggleTheme() {
-    const cur = document.documentElement.dataset.theme;
-    const next = cur === "light" ? "dark" : "light";
-    document.documentElement.dataset.theme = next;
-    try { localStorage.setItem("mapp-theme", next); } catch {}
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = next === "light" ? "#f1f5f9" : "#0b1117";
+  // --- Theme (Colour Model Menu) & Language ---
+  const THEME_META_COLORS = {
+    dark: "#0b1117",
+    black: "#000000",
+    metallic: "#181b20",
+    blue: "#071226",
+    light: "#f1f5f9",
+  };
+
+  function currentTheme() {
+    const t = document.documentElement.dataset.theme;
+    return THEME_META_COLORS[t] ? t : "dark";
   }
 
-  document.querySelectorAll("[data-theme-toggle]").forEach((b) => b.addEventListener("click", toggleTheme));
+  function applyTheme(next) {
+    const theme = THEME_META_COLORS[next] ? next : "dark";
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem("mapp-theme", theme); } catch {}
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = THEME_META_COLORS[theme];
+    document.querySelectorAll("[data-theme-pick]").forEach((opt) => {
+      const on = opt.dataset.themePick === theme;
+      opt.classList.toggle("active", on);
+      opt.setAttribute("aria-checked", String(on));
+    });
+  }
+
+  function openThemeMenu(anchorBtn) {
+    const menu = $("theme-menu");
+    if (!menu) return;
+    if (!menu.hidden && menu._anchor === anchorBtn) {
+      menu.hidden = true;
+      menu._anchor = null;
+      return;
+    }
+    applyTheme(currentTheme());
+    menu._anchor = anchorBtn;
+    menu.hidden = false;
+    const rect = anchorBtn.getBoundingClientRect();
+    const mw = menu.offsetWidth || 200;
+    const left = Math.max(10, Math.min(window.innerWidth - mw - 10, rect.right - mw));
+    const top = Math.min(window.innerHeight - menu.offsetHeight - 10, rect.bottom + 8);
+    menu.style.left = left + "px";
+    menu.style.top = Math.max(10, top) + "px";
+  }
+
+  document.querySelectorAll("[data-theme-toggle]").forEach((b) => {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openThemeMenu(b);
+    });
+  });
+
+  document.querySelectorAll("[data-theme-pick]").forEach((opt) => {
+    opt.addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyTheme(opt.dataset.themePick);
+      $("theme-menu").hidden = true;
+      $("theme-menu")._anchor = null;
+    });
+  });
+
+  document.addEventListener("click", (e) => {
+    const menu = $("theme-menu");
+    if (menu && !menu.hidden && !e.target.closest("#theme-menu") && !e.target.closest("[data-theme-toggle]")) {
+      menu.hidden = true;
+      menu._anchor = null;
+    }
+  });
+  applyTheme(currentTheme());
   document.querySelectorAll(".lang-btn").forEach((b) => b.addEventListener("click", () => {
     I18N.setLang(b.dataset.lang);
     renderSidebar();
@@ -754,6 +822,8 @@
       },
       onReceipt: (peerId, data) => {
         if (!data?.conversationId || !data?.messageId) return;
+        // Peer confirmed direct P2P delivery — cancel zombie-channel fallback watchdog!
+        clearP2PAckWatchdog(data.messageId, peerId);
         applyReceiptUpdate(data.conversationId, data.messageId, {
           userId: peerId,
           deliveredAt: data.deliveredAt || "",
@@ -780,6 +850,108 @@
     return copy;
   }
 
+  // Watchdog: if a direct P2P send receives no peer receipt within 3.5s (stale/zombie DataChannel after
+  // peer reload or mobile sleep), close the dead channel, reconnect, and either re-queue (P2P-Only)
+  // or automatically fall back to Encrypted Server Relay so the message NEVER vanishes!
+  function armP2PAckWatchdog(conv, peerId, msg, encMediaBytes, mediaBlob) {
+    const key = `${msg.id}:${peerId}`;
+    clearP2PAckWatchdog(msg.id, peerId);
+    const timer = setTimeout(async () => {
+      pendingP2PAcks.delete(key);
+      // Re-check if peer already acknowledged via receipt
+      const curList = messagesByConv.get(conv.id) || [];
+      const liveMsg = curList.find((m) => m.id === msg.id) || msg;
+      const rec = (liveMsg.receipts || []).find((r) => r.userId === peerId);
+      if (rec?.deliveredAt || rec?.seenAt) return;
+
+      // Close stale zombie channel & trigger fresh WebRTC handshake
+      P2P.closePeer(peerId);
+      if (lookupPerson(conv, peerId)?.online) {
+        P2P.ensureConnection(peerId, conv.id, true);
+      }
+
+      if (conv.p2pOnly) {
+        await DB.enqueueP2POutbox(peerId, conv.id, stripTransient(liveMsg), encMediaBytes).catch(() => {});
+        if (activeConvId === conv.id) renderMessages(false);
+        return;
+      }
+
+      // Standard mode: deliver over Encrypted Server Relay so the other device is guaranteed to get it!
+      if (liveMsg._relayedFallback) return;
+      liveMsg._relayedFallback = true;
+      try {
+        let relayMediaId = liveMsg.mediaId || "";
+        if (encMediaBytes) {
+          const up = await api(`/api/conversations/${encodeURIComponent(conv.id)}/media`, {
+            method: "POST",
+            headers: { "Content-Type": "application/octet-stream" },
+            body: encMediaBytes,
+          });
+          relayMediaId = up.mediaId;
+          if (mediaBlob) await DB.saveMedia(relayMediaId, mediaBlob, liveMsg.mediaMime || "").catch(() => {});
+        }
+        const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/messages`, {
+          method: "POST",
+          body: JSON.stringify({
+            id: liveMsg.id,
+            e2ee: true,
+            iv: liveMsg.iv,
+            ciphertext: liveMsg.ciphertext,
+            kind: liveMsg.kind || "text",
+            mediaId: relayMediaId,
+            mediaIv: liveMsg.mediaIv || "",
+            mediaMime: liveMsg.mediaMime || "",
+            mediaSize: liveMsg.mediaSize || 0,
+            replyTo: liveMsg.replyTo || "",
+          }),
+        });
+        const saved = res.message;
+        saved.payload = liveMsg.payload;
+        await ingestIncomingMessage(saved, false);
+      } catch {}
+    }, 3500);
+    pendingP2PAcks.set(key, timer);
+  }
+
+  function clearP2PAckWatchdog(msgId, peerId) {
+    const key = `${msgId}:${peerId}`;
+    const t = pendingP2PAcks.get(key);
+    if (t) {
+      clearTimeout(t);
+      pendingP2PAcks.delete(key);
+    }
+  }
+
+  async function syncActiveConversation() {
+    if (!activeConvId) return;
+    const conv = activeConv();
+    if (!conv) return;
+    try {
+      const [srvRes, localP2P] = await Promise.all([
+        api(`/api/conversations/${encodeURIComponent(conv.id)}/messages`),
+        DB.listP2PMessages(conv.id).catch(() => []),
+      ]);
+      const byId = new Map();
+      for (const m of (messagesByConv.get(conv.id) || [])) byId.set(m.id, m);
+      for (const m of (srvRes.messages || [])) {
+        const prev = byId.get(m.id);
+        m.payload = prev?.payload || await decryptEnvelope(m, conv);
+        byId.set(m.id, m);
+      }
+      for (const m of (localP2P || [])) {
+        if (!byId.has(m.id)) {
+          m.payload = await decryptEnvelope(m, conv);
+          byId.set(m.id, m);
+        }
+      }
+      const merged = [...byId.values()].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+      messagesByConv.set(conv.id, merged);
+      if (merged.length) conv.lastMessage = merged[merged.length - 1];
+      renderMessages(false);
+      renderSidebar();
+    } catch {}
+  }
+
   // --- WebSocket ---
   function connectWS() {
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
@@ -788,12 +960,12 @@
     ws.onopen = () => {
       $("ws-dot").classList.add("ok");
       $("ws-label").textContent = "DirectApp · " + I18N.t("e2eeReady");
-      // Try establishing direct P2P with active online peer(s) right away
+      // Re-establish P2P across active chat AND all online chats so peer reload/wake always refreshes links!
       ensureP2PForConv(activeConv());
-      // Also connect to online contacts in any P2P-Only chats so queued outbox messages flush automatically!
       for (const c of conversations) {
-        if (c.p2pOnly) ensureP2PForConv(c);
+        ensureP2PForConv(c);
       }
+      if (activeConvId) syncActiveConversation();
     };
     ws.onclose = () => {
       $("ws-dot").classList.remove("ok");
@@ -806,6 +978,15 @@
       handleWSEvent(env);
     };
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && me) {
+      connectWS();
+      ensureP2PForConv(activeConv());
+      syncActiveConversation();
+      markCurrentRead();
+    }
+  });
 
   function wsSend(env) {
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1793,6 +1974,9 @@
           txt.className = "msg-text";
           txt.innerHTML = formatRichText(p.text || "");
           bubble.appendChild(txt);
+          if (p.linkPreview && p.linkPreview.url) {
+            bubble.appendChild(buildLinkPreviewCard(p.linkPreview));
+          }
         }
 
         // Metadata footer
@@ -1845,6 +2029,60 @@
     }
 
     if (scrollBottom) scrollToBottom();
+  }
+
+  function buildLinkPreviewCard(lp) {
+    const card = document.createElement("div");
+    card.className = "msg-link-card";
+    const isYT = lp.kind === "youtube" && lp.videoId && /^[A-Za-z0-9_-]{11}$/.test(lp.videoId);
+
+    if (lp.imageData || isYT) {
+      const media = document.createElement("div");
+      media.className = "msg-link-media";
+      if (lp.imageData) {
+        const img = document.createElement("img");
+        img.src = lp.imageData;
+        img.alt = lp.title || lp.domain || "Link preview";
+        media.appendChild(img);
+      }
+      if (isYT) {
+        const badge = document.createElement("span");
+        badge.className = "yt-corner-badge";
+        badge.textContent = "▶ YouTube";
+        const playBtn = document.createElement("button");
+        playBtn.type = "button";
+        playBtn.className = "yt-play-btn";
+        playBtn.title = I18N.t("playYouTube");
+        playBtn.innerHTML = `<span class="yt-play-circle">▶</span>`;
+        playBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          // Privacy-enhanced YouTube embed — only contacted on explicit user click!
+          media.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(lp.videoId)}?autoplay=1&rel=0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+        });
+        media.append(badge, playBtn);
+      } else {
+        media.addEventListener("click", () => {
+          window.open(lp.url, "_blank", "noopener,noreferrer");
+        });
+      }
+      card.appendChild(media);
+    }
+
+    const info = document.createElement("a");
+    info.className = "msg-link-info";
+    info.href = lp.url;
+    info.target = "_blank";
+    info.rel = "noopener noreferrer";
+    const siteText = lp.siteName || lp.domain || "";
+    const descText = isYT && lp.author ? lp.author : (lp.description || "");
+    info.innerHTML = `
+      ${siteText ? `<span class="msg-link-site">${escapeHtml(siteText)}</span>` : ""}
+      ${lp.title ? `<span class="msg-link-title">${escapeHtml(lp.title)}</span>` : ""}
+      ${descText && descText !== lp.title ? `<span class="msg-link-desc">${escapeHtml(descText)}</span>` : ""}
+    `;
+    card.appendChild(info);
+    return card;
   }
 
   function buildVoicePlayer(msg, p, conv) {
@@ -2087,11 +2325,8 @@
           }
           if (mediaOk && P2P.sendPacket(r.id, { type: "msg", data: stripTransient(msg) })) {
             sentDirect = true;
-            const rec = msg.receipts.find((x) => x.userId === r.id);
-            if (rec) {
-              rec.deliveredAt = new Date().toISOString();
-              rec.deliveredVia = "p2p";
-            }
+            // Wait for peer's real P2P receipt; if zombie channel drops it, watchdog re-queues & reconnects!
+            armP2PAckWatchdog(conv, r.id, msg, encMediaBytes, mediaBlob);
           }
         }
         if (!sentDirect) {
@@ -2154,11 +2389,8 @@
           okAll = false;
           break;
         }
-        const rec = msg.receipts.find((x) => x.userId === r.id);
-        if (rec) {
-          rec.deliveredAt = new Date().toISOString();
-          rec.deliveredVia = "p2p";
-        }
+        // Watchdog guarantees fallback to Encrypted Relay if peer's DataChannel was stale/dead!
+        armP2PAckWatchdog(conv, r.id, msg, encMediaBytes, mediaBlob);
       }
       if (okAll) {
         await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
@@ -2201,15 +2433,33 @@
     const input = $("msg-input");
     const text = input.value.trim();
     if (!text || !activeConv()) return;
+
+    // If user pasted a link and hit Enter immediately while preview is prefetching, wait briefly (max 900ms)!
+    const detectedUrl = extractFirstURL(text);
+    if (detectedUrl && !dismissedPreviewUrls.has(detectedUrl)) {
+      if (!draftLinkPreview || draftLinkPreview.url !== detectedUrl) {
+        if (!draftPreviewPromise || draftPreviewUrl !== detectedUrl) {
+          fetchDraftLinkPreview(detectedUrl);
+        }
+        if (draftPreviewPromise) {
+          await Promise.race([draftPreviewPromise, new Promise((r) => setTimeout(r, 900))]).catch(() => {});
+        }
+      }
+    }
+    const attachedPreview = (draftLinkPreview && detectedUrl && draftPreviewUrl === detectedUrl)
+      ? draftLinkPreview
+      : null;
+
     input.value = "";
     autoResizeInput();
     updateSendButtonMode();
     sendTypingSignal(false);
+    clearDraftLinkPreview();
 
     if (editingMsg) {
       const target = editingMsg;
       clearComposerContext();
-      await saveEdit(target, text);
+      await saveEdit(target, text, attachedPreview);
       return;
     }
 
@@ -2218,6 +2468,7 @@
       text,
       replyTo: replyToMsg ? replyToMsg.id : "",
     };
+    if (attachedPreview) payload.linkPreview = attachedPreview;
     clearComposerContext();
     try {
       await sendEncryptedPayload(payload);
@@ -2226,12 +2477,14 @@
     }
   }
 
-  async function saveEdit(msg, newText) {
+  async function saveEdit(msg, newText, linkPreview = null) {
     const conv = activeConv();
     if (!conv) return;
     try {
       const key = await getConversationKey(conv);
       const nextPayload = Object.assign({}, msg.payload || { kind: "text" }, { text: newText });
+      if (linkPreview) nextPayload.linkPreview = linkPreview;
+      else if (!extractFirstURL(newText)) delete nextPayload.linkPreview;
       const { iv, ciphertext } = await CRYPTO.encryptJSON(key, conv.id, nextPayload);
       if (msg.transport === "p2p" || conv.p2pOnly) {
         msg.iv = iv;
@@ -2356,7 +2609,123 @@
     replyToMsg = null;
     editingMsg = null;
     $("composer-context").hidden = true;
+    clearDraftLinkPreview();
   }
+
+  // --- Link Preview Prefetching (YouTube & Websites, E2EE inside message payload) ---
+  function extractFirstURL(text) {
+    const m = String(text || "").match(/https?:\/\/[^\s<>"{}|\\^`[\]]+/i);
+    if (!m) return "";
+    return m[0].replace(/[.,!?;:)\]]+$/, "");
+  }
+
+  function renderDraftLinkPreview(state, prev = null) {
+    const bar = $("composer-link-preview");
+    const thumb = $("clp-thumb");
+    if (!bar) return;
+    if (state === "hidden") {
+      bar.hidden = true;
+      bar.classList.remove("loading");
+      return;
+    }
+    bar.hidden = false;
+    if (state === "loading") {
+      bar.classList.add("loading");
+      thumb.hidden = true;
+      thumb.innerHTML = "";
+      $("clp-site").textContent = "🔗";
+      $("clp-title").textContent = I18N.t("fetchingPreview");
+      $("clp-desc").textContent = draftPreviewUrl;
+      return;
+    }
+    bar.classList.remove("loading");
+    if (prev?.imageData) {
+      thumb.hidden = false;
+      thumb.innerHTML = `<img src="${prev.imageData}" alt="" />${prev.kind === "youtube" ? '<span class="yt-mini-play">▶</span>' : ""}`;
+    } else {
+      thumb.hidden = true;
+      thumb.innerHTML = "";
+    }
+    $("clp-site").textContent = prev?.siteName || prev?.domain || "";
+    $("clp-title").textContent = prev?.title || prev?.domain || prev?.url || "";
+    $("clp-desc").textContent = prev?.kind === "youtube" && prev?.author ? prev.author : (prev?.description || prev?.url || "");
+  }
+
+  function clearDraftLinkPreview() {
+    clearTimeout(draftPreviewTimer);
+    if (draftPreviewAbort) {
+      try { draftPreviewAbort.abort(); } catch {}
+      draftPreviewAbort = null;
+    }
+    draftLinkPreview = null;
+    draftPreviewUrl = "";
+    draftPreviewPromise = null;
+    renderDraftLinkPreview("hidden");
+  }
+
+  function fetchDraftLinkPreview(url) {
+    if (!url || dismissedPreviewUrls.has(url)) {
+      clearDraftLinkPreview();
+      return null;
+    }
+    draftPreviewUrl = url;
+    if (linkPreviewCache.has(url)) {
+      const cached = linkPreviewCache.get(url);
+      draftLinkPreview = cached;
+      if (cached) renderDraftLinkPreview("ready", cached);
+      else renderDraftLinkPreview("hidden");
+      return Promise.resolve(cached);
+    }
+    if (draftPreviewAbort) {
+      try { draftPreviewAbort.abort(); } catch {}
+    }
+    const ac = new AbortController();
+    draftPreviewAbort = ac;
+    draftLinkPreview = null;
+    renderDraftLinkPreview("loading");
+
+    const p = api(`/api/link-preview?url=${encodeURIComponent(url)}`, { signal: ac.signal })
+      .then((res) => {
+        const prev = res.preview || null;
+        linkPreviewCache.set(url, prev);
+        if (draftPreviewUrl === url && !dismissedPreviewUrls.has(url)) {
+          draftLinkPreview = prev;
+          if (prev) renderDraftLinkPreview("ready", prev);
+          else renderDraftLinkPreview("hidden");
+        }
+        return prev;
+      })
+      .catch((err) => {
+        if (err?.name !== "AbortError") {
+          linkPreviewCache.set(url, null);
+          if (draftPreviewUrl === url) renderDraftLinkPreview("hidden");
+        }
+        return null;
+      });
+    draftPreviewPromise = p;
+    return p;
+  }
+
+  function scheduleLinkPreview(text, immediate = false) {
+    const url = extractFirstURL(text);
+    clearTimeout(draftPreviewTimer);
+    if (!url || dismissedPreviewUrls.has(url)) {
+      if (draftPreviewUrl && draftPreviewUrl !== url) clearDraftLinkPreview();
+      else if (!url) clearDraftLinkPreview();
+      return;
+    }
+    if (url === draftPreviewUrl && (draftLinkPreview || draftPreviewPromise)) return;
+    if (immediate) {
+      fetchDraftLinkPreview(url);
+    } else {
+      draftPreviewTimer = setTimeout(() => fetchDraftLinkPreview(url), 420);
+    }
+  }
+
+  $("clp-dismiss")?.addEventListener("click", () => {
+    if (draftPreviewUrl) dismissedPreviewUrls.add(draftPreviewUrl);
+    clearDraftLinkPreview();
+  });
   $("ctx-cancel").addEventListener("click", () => {
     if (editingMsg) $("msg-input").value = "";
     clearComposerContext();
@@ -2399,6 +2768,7 @@
   msgInput.addEventListener("input", () => {
     autoResizeInput();
     updateSendButtonMode();
+    scheduleLinkPreview(msgInput.value, false);
     if (msgInput.value.trim()) {
       sendTypingSignal(true);
       clearTimeout(typingSentTimer);
@@ -2418,8 +2788,14 @@
     }
   });
 
-  // Paste image directly from clipboard!
+  // Paste image directly from clipboard — ONLY when no plain text/URL is being pasted!
+  // When pasting a URL (e.g., YouTube), immediately prefetch its rich E2EE link preview!
   msgInput.addEventListener("paste", (e) => {
+    const pastedText = e.clipboardData?.getData("text/plain") || "";
+    if (pastedText.trim()) {
+      setTimeout(() => scheduleLinkPreview(msgInput.value, true), 0);
+      return;
+    }
     const items = e.clipboardData?.items;
     if (!items) return;
     for (const item of items) {

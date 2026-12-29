@@ -1,5 +1,6 @@
 // Direct Point-to-Point WebRTC DataChannel Manager
-// Bypasses the Go controller completely for messages, reactions, typing, read receipts, and chunked media!
+// Bypasses the Go controller completely for messages, reactions, typing, read/delivery receipts,
+// link previews, and chunked media — with automatic large-packet chunking and zombie-channel recovery!
 window.MAPP_P2P = (() => {
   const ICE_CONFIG = {
     iceServers: [
@@ -9,11 +10,12 @@ window.MAPP_P2P = (() => {
     ],
   };
 
-  const CHUNK_SIZE = 16384; // 16 KiB safe across all WebRTC stacks
-  const peers = new Map(); // peerId -> { pc, dc, state, conversationId, pendingIce, incomingMedia, stats }
+  const CHUNK_SIZE = 14000; // <= 14 KiB stays safely below Safari/Firefox/Chrome 16 KiB SCTP limits
+  const peers = new Map();  // peerId -> { pc, dc, state, conversationId, pendingIce, incomingMedia, incomingPackets, bytesSent, bytesReceived }
   let myUserId = "";
   let sendSignal = null;
   let handlers = {};
+  let chunkSeq = 1;
 
   function init(userId, signalFn, cbHandlers) {
     myUserId = userId;
@@ -50,6 +52,7 @@ window.MAPP_P2P = (() => {
       state: "connecting",
       pendingIce: [],
       incomingMedia: new Map(),
+      incomingPackets: new Map(),
       bytesSent: 0,
       bytesReceived: 0,
     };
@@ -121,6 +124,25 @@ window.MAPP_P2P = (() => {
 
   function handlePacket(entry, pkt) {
     switch (pkt.type) {
+      case "pktChunk": {
+        let slot = entry.incomingPackets.get(pkt.id);
+        if (!slot) {
+          slot = { total: pkt.total, parts: new Array(pkt.total), received: 0 };
+          entry.incomingPackets.set(pkt.id, slot);
+        }
+        if (slot.parts[pkt.index] === undefined) {
+          slot.parts[pkt.index] = pkt.data;
+          slot.received++;
+        }
+        if (slot.received === slot.total) {
+          const joined = slot.parts.join("");
+          entry.incomingPackets.delete(pkt.id);
+          try {
+            handlePacket(entry, JSON.parse(joined));
+          } catch {}
+        }
+        break;
+      }
       case "msg":
         handlers.onMessage?.(entry.peerId, pkt.data);
         break;
@@ -177,7 +199,7 @@ window.MAPP_P2P = (() => {
     // Deterministic initiator avoids SDP offer glare; if force=true we initiate anyway.
     const shouldOffer = force || myUserId < peerId;
     if (!shouldOffer) {
-      // Poke the initiator peer to send an offer if they haven't yet.
+      // Poke the initiator peer to send a fresh offer (even if they hold a stale zombie channel!).
       sendSignal?.({ type: "p2pPing", data: { to: peerId, conversationId } });
       return;
     }
@@ -202,9 +224,9 @@ window.MAPP_P2P = (() => {
     if (!from || from === myUserId || !window.RTCPeerConnection) return;
 
     if (type === "p2pPing") {
-      if (!isDirect(from)) {
-        await ensureConnection(from, convId, true);
-      }
+      // Peer explicitly requested a fresh link (e.g., after page reload or phone wake).
+      // Always re-offer so any stale zombie DataChannel on our side is replaced!
+      await ensureConnection(from, convId, true);
       return;
     }
 
@@ -263,9 +285,32 @@ window.MAPP_P2P = (() => {
     const entry = peers.get(peerId);
     if (!entry || !entry.dc || entry.dc.readyState !== "open") return false;
     const raw = JSON.stringify(pkt);
-    entry.dc.send(raw);
-    entry.bytesSent += raw.length;
-    return true;
+    try {
+      if (raw.length <= CHUNK_SIZE) {
+        entry.dc.send(raw);
+        entry.bytesSent += raw.length;
+        return true;
+      }
+      // Automatically chunk larger packets (e.g., E2EE messages carrying prefetched link preview thumbnails)
+      const id = `${Date.now().toString(36)}_${chunkSeq++}`;
+      const total = Math.ceil(raw.length / CHUNK_SIZE);
+      for (let i = 0; i < total; i++) {
+        if (entry.dc.readyState !== "open") return false;
+        const frame = JSON.stringify({
+          type: "pktChunk",
+          id,
+          index: i,
+          total,
+          data: raw.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
+        });
+        entry.dc.send(frame);
+        entry.bytesSent += frame.length;
+      }
+      return true;
+    } catch {
+      closePeer(peerId);
+      return false;
+    }
   }
 
   async function waitBuffer(dc) {
@@ -285,17 +330,18 @@ window.MAPP_P2P = (() => {
     const entry = peers.get(peerId);
     if (!entry || !entry.dc || entry.dc.readyState !== "open") return false;
     const totalChunks = Math.max(1, Math.ceil(encryptedBytes.length / CHUNK_SIZE));
-    sendPacket(peerId, { type: "mediaStart", mediaId, totalChunks });
+    if (!sendPacket(peerId, { type: "mediaStart", mediaId, totalChunks })) return false;
     for (let i = 0; i < totalChunks; i++) {
       if (entry.dc.readyState !== "open") return false;
       await waitBuffer(entry.dc);
       const slice = encryptedBytes.subarray(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-      sendPacket(peerId, {
+      const ok = sendPacket(peerId, {
         type: "mediaChunk",
         mediaId,
         index: i,
         data: window.MAPP_CRYPTO.toB64(slice),
       });
+      if (!ok) return false;
     }
     return true;
   }
