@@ -1,7 +1,7 @@
-// IndexedDB local storage for E2EE identity keys, direct P2P messages, P2P-only outbox queue, and media blobs.
+// IndexedDB local storage for E2EE identity keys, direct P2P messages, P2P-only outbox queue, media blobs, and local email cache.
 window.MAPP_DB = (() => {
   const DB_NAME = "directapp_local_v2";
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   let dbPromise = null;
 
   function open() {
@@ -24,6 +24,9 @@ window.MAPP_DB = (() => {
         }
         if (!db.objectStoreNames.contains("media")) {
           db.createObjectStore("media", { keyPath: "id" });
+        }
+        if (!db.objectStoreNames.contains("emailCache")) {
+          db.createObjectStore("emailCache", { keyPath: "accountId" });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -115,6 +118,25 @@ window.MAPP_DB = (() => {
     return tx("media", "readwrite", (s) => s.delete(id));
   }
 
+  async function saveEmailCache(accountId, messages) {
+    if (!accountId) return;
+    return tx("emailCache", "readwrite", (s) => s.put({
+      accountId,
+      messages: Array.isArray(messages) ? messages : [],
+      syncedAt: Date.now(),
+    }));
+  }
+
+  async function getEmailCache(accountId) {
+    if (!accountId) return null;
+    return tx("emailCache", "readonly", (s) => s.get(accountId));
+  }
+
+  async function deleteEmailCache(accountId) {
+    if (!accountId) return;
+    return tx("emailCache", "readwrite", (s) => s.delete(accountId));
+  }
+
   return {
     saveIdentity,
     getIdentity,
@@ -127,5 +149,8 @@ window.MAPP_DB = (() => {
     saveMedia,
     getMedia,
     deleteMedia,
+    saveEmailCache,
+    getEmailCache,
+    deleteEmailCache,
   };
 })();

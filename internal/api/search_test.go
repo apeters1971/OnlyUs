@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -96,4 +98,84 @@ func TestStartpageSearchEndpoint(t *testing.T) {
 	if !strings.Contains(body, "OnlyUs Privacy Result") {
 		t.Fatalf("expected result content preserved, got: %s", body)
 	}
+}
+
+func TestStartpageAnubisChallengeResolution(t *testing.T) {
+	const randomData = "abcdef0123456789testchallenge"
+	const chalID = "chal-test-1"
+	const verifiedCookie = "anubis_ok=1"
+
+	challengeHits := 0
+	mockSP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.within.website/x/cmd/anubis/api/pass-challenge" {
+			id := r.URL.Query().Get("id")
+			nonce := r.URL.Query().Get("nonce")
+			respHash := r.URL.Query().Get("response")
+			redir := r.URL.Query().Get("redir")
+			sum := sha256.Sum256([]byte(randomData + nonce))
+			expected := hex.EncodeToString(sum[:])
+			if id != chalID || respHash != expected || !strings.HasPrefix(expected, "000") {
+				http.Error(w, "bad pow", http.StatusForbidden)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "anubis_ok", Value: "1", Path: "/"})
+			http.Redirect(w, r, redir, http.StatusFound)
+			return
+		}
+		if c, err := r.Cookie("anubis_ok"); err != nil || c.Value != "1" {
+			challengeHits++
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, `<!doctype html><html><head>`+
+				`<script id="anubis_challenge" type="application/json">{"rules":{"algorithm":"fast","difficulty":3},"challenge":{"id":"`+chalID+`","randomData":"`+randomData+`","difficulty":3}}</script>`+
+				`<script id="anubis_base_prefix" type="application/json">""</script>`+
+				`</head><body><p>Verifying...</p></body></html>`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<!doctype html><html><head><title>Startpage</title></head><body><main><h1>Results for `+r.URL.Query().Get("query")+`</h1></main></body></html>`)
+	}))
+	defer mockSP.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "search-anubis.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	h := hub.New()
+	bot, err := demo.Ensure(st, h)
+	if err != nil {
+		t.Fatalf("ensure demo: %v", err)
+	}
+	srv := New(st, h, bot, Options{ControllerSecret: "top-secret"}, nil, nil)
+	srv.StartpageURL = mockSP.URL + "/sp/search"
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	alice := registerTestUser(t, ts.URL, "Alice", "alice@anubis.test")
+
+	// First search solves Anubis PoW and returns the real results page
+	res, err := alice.Get(ts.URL + "/api/search?q=privacy")
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("first search failed: err=%v res=%v", err, res)
+	}
+	b1, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if !strings.Contains(string(b1), "Results for privacy") {
+		t.Fatalf("expected real results after solving Anubis PoW, got: %s", string(b1))
+	}
+
+	// Second search must reuse the persisted cookie without hitting Anubis again!
+	res2, err := alice.Get(ts.URL + "/api/search?q=golang")
+	if err != nil || res2.StatusCode != http.StatusOK {
+		t.Fatalf("second search failed: err=%v res=%v", err, res2)
+	}
+	b2, _ := io.ReadAll(res2.Body)
+	res2.Body.Close()
+	if !strings.Contains(string(b2), "Results for golang") {
+		t.Fatalf("expected real results on second query, got: %s", string(b2))
+	}
+	if challengeHits != 1 {
+		t.Fatalf("expected Anubis challenge solved once and cookie reused, got %d hits", challengeHits)
+	}
+	_ = verifiedCookie
 }

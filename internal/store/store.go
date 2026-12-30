@@ -242,6 +242,63 @@ func (s *Store) migrate() error {
 			created_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_streams_status_sched ON streams(status, scheduled_at)`,
+		`CREATE TABLE IF NOT EXISTS email_accounts (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			provider TEXT NOT NULL,
+			email_address TEXT NOT NULL DEFAULT '',
+			oauth_client_id TEXT NOT NULL DEFAULT '',
+			imap_host TEXT NOT NULL DEFAULT '',
+			imap_port INTEGER NOT NULL DEFAULT 993,
+			smtp_host TEXT NOT NULL DEFAULT '',
+			smtp_port INTEGER NOT NULL DEFAULT 587,
+			username TEXT NOT NULL DEFAULT '',
+			password TEXT NOT NULL DEFAULT '',
+			use_tls INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_email_accounts_user ON email_accounts(user_id, created_at)`,
+		`CREATE TABLE IF NOT EXISTS social_pages (
+			id TEXT PRIMARY KEY,
+			owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL DEFAULT 'personal',
+			name TEXT NOT NULL,
+			handle TEXT NOT NULL DEFAULT '',
+			bio TEXT NOT NULL DEFAULT '',
+			cover_bg TEXT NOT NULL DEFAULT 'ocean',
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_social_pages_owner ON social_pages(owner_id, created_at)`,
+		`CREATE TABLE IF NOT EXISTS social_posts (
+			id TEXT PRIMARY KEY,
+			page_id TEXT NOT NULL REFERENCES social_pages(id) ON DELETE CASCADE,
+			author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL DEFAULT 'article',
+			title TEXT NOT NULL DEFAULT '',
+			body TEXT NOT NULL DEFAULT '',
+			media_file TEXT NOT NULL DEFAULT '',
+			media_mime TEXT NOT NULL DEFAULT '',
+			media_size INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_social_posts_page_created ON social_posts(page_id, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_social_posts_created ON social_posts(created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS social_reactions (
+			post_id TEXT NOT NULL REFERENCES social_posts(id) ON DELETE CASCADE,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			emoji TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (post_id, user_id, emoji)
+		)`,
+		`CREATE TABLE IF NOT EXISTS social_comments (
+			id TEXT PRIMARY KEY,
+			post_id TEXT NOT NULL REFERENCES social_posts(id) ON DELETE CASCADE,
+			author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			body TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_social_comments_post ON social_comments(post_id, created_at ASC)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {

@@ -295,8 +295,13 @@
     }
   }));
 
-  document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+  document.querySelectorAll("[data-close-modal], .modal-close").forEach((btn) => {
     btn.addEventListener("click", () => btn.closest("dialog")?.close());
+  });
+  document.querySelectorAll("dialog.modal").forEach((dlg) => {
+    dlg.addEventListener("click", (e) => {
+      if (e.target === dlg) dlg.close();
+    });
   });
 
   // --- PWA Install ---
@@ -1172,6 +1177,10 @@
       if (navTab === "streams") renderStreamsSidebar();
       return;
     }
+    if (type === "socialUpdated") {
+      if (navTab === "social") refreshSocial(true);
+      return;
+    }
     switch (type) {
       case "presence": {
         const { userId, online, lastSeenAt } = data || {};
@@ -1861,6 +1870,25 @@
     },
   };
 
+  function syncMainPane() {
+    const searchPane = $("search-pane");
+    const emailPane = $("email-pane");
+    const socialPane = $("social-pane");
+    const showSearch = navTab === "search";
+    const showEmail = navTab === "email";
+    const showSocial = navTab === "social";
+    if (searchPane) searchPane.hidden = !showSearch;
+    if (emailPane) emailPane.hidden = !showEmail;
+    if (socialPane) socialPane.hidden = !showSocial;
+    if (showSearch || showEmail || showSocial) {
+      $("empty-state").hidden = true;
+      $("active-chat").hidden = true;
+    } else {
+      $("empty-state").hidden = !!activeConvId;
+      $("active-chat").hidden = !activeConvId;
+    }
+  }
+
   function renderNavRailView() {
     document.querySelectorAll(".nav-rail-btn").forEach((b) => {
       const on = b.dataset.navTab === navTab;
@@ -1872,7 +1900,8 @@
     const streamsView = $("sidebar-streams-view");
     const statusView = $("sidebar-status-view");
     const searchView = $("sidebar-search-view");
-    const searchPane = $("search-pane");
+    const socialView = $("sidebar-social-view");
+    const emailView = $("sidebar-email-view");
     const csView = $("sidebar-coming-soon");
     if (!chatView || !csView) return;
     chatView.hidden = navTab !== "chat";
@@ -1880,20 +1909,15 @@
     if (streamsView) streamsView.hidden = navTab !== "streams";
     if (statusView) statusView.hidden = navTab !== "status";
     if (searchView) searchView.hidden = navTab !== "search";
-    csView.hidden = (navTab === "chat" || navTab === "call" || navTab === "video" || navTab === "streams" || navTab === "status" || navTab === "search");
+    if (socialView) socialView.hidden = navTab !== "social";
+    if (emailView) emailView.hidden = navTab !== "email";
+    csView.hidden = (
+      navTab === "chat" || navTab === "call" || navTab === "video" ||
+      navTab === "streams" || navTab === "status" || navTab === "search" ||
+      navTab === "social" || navTab === "email"
+    );
 
-    // Toggle main right pane between Startpage Search and Active Chat / Empty State
-    if (searchPane) {
-      const showSearchPane = navTab === "search";
-      searchPane.hidden = !showSearchPane;
-      if (showSearchPane) {
-        $("empty-state").hidden = true;
-        $("active-chat").hidden = true;
-      } else {
-        $("empty-state").hidden = !!activeConvId;
-        $("active-chat").hidden = !activeConvId;
-      }
-    }
+    syncMainPane();
 
     if (navTab === "chat") return;
     if ((navTab === "call" || navTab === "video") && callsView) {
@@ -1915,6 +1939,18 @@
     if (navTab === "status" && statusView) {
       renderStatusSidebar();
       refreshStatuses();
+      return;
+    }
+    if (navTab === "social" && socialView) {
+      renderSocialSidebar();
+      renderSocialStage();
+      refreshSocial();
+      return;
+    }
+    if (navTab === "email" && emailView) {
+      renderEmailSidebar();
+      renderEmailReader();
+      refreshEmailAccounts();
       return;
     }
     const meta = NAV_TAB_META[navTab];
@@ -7124,6 +7160,1066 @@
     if (!lastSummaryText) return;
     navigator.clipboard?.writeText(lastSummaryText).catch(() => {});
     showToast(I18N.t("copied"));
+  });
+
+  // =========================================================================
+  // EMAIL MODULE (Gmail GIS + REST API · Outlook MSAL.js + Graph · SMTP/IMAP)
+  // =========================================================================
+  let emailAccounts = [];
+  let activeEmailAccountId = null;
+  let emailMessagesByAcc = new Map(); // accountId -> Array<EmailMessage>
+  let activeEmailMessageId = null;
+  let emailFilterQuery = "";
+  let emailModalProvider = "gmail";
+
+  function emailProviderLabel(p) {
+    if (p === "gmail") return "GMAIL API";
+    if (p === "outlook") return "OUTLOOK / GRAPH";
+    return "IMAP / SMTP";
+  }
+
+  function emailProviderShort(p) {
+    if (p === "gmail") return "Gmail";
+    if (p === "outlook") return "Outlook";
+    return "SMTP";
+  }
+
+  function activeEmailAccount() {
+    return emailAccounts.find((a) => a.id === activeEmailAccountId) || null;
+  }
+
+  function emailCacheEnabled() {
+    const cb = $("email-cache-checkbox");
+    return cb ? !!cb.checked : true;
+  }
+
+  function setEmailStatus(msg, isError = false) {
+    const bar = $("email-status-bar");
+    if (!bar) return;
+    if (!msg) {
+      bar.hidden = true;
+      bar.textContent = "";
+      bar.classList.remove("is-error");
+      return;
+    }
+    bar.hidden = false;
+    bar.textContent = msg;
+    bar.classList.toggle("is-error", !!isError);
+  }
+
+  async function refreshEmailAccounts() {
+    if (!me) return;
+    try {
+      const data = await api("/api/email/accounts");
+      emailAccounts = Array.isArray(data.accounts) ? data.accounts : [];
+      if (activeEmailAccountId && !emailAccounts.some((a) => a.id === activeEmailAccountId)) {
+        activeEmailAccountId = null;
+        activeEmailMessageId = null;
+      }
+      renderEmailSidebar();
+      renderEmailReader();
+    } catch (err) {
+      setEmailStatus(err.message, true);
+    }
+  }
+
+  function renderEmailSidebar() {
+    const listEl = $("email-channels-list");
+    const emptyEl = $("email-channels-empty");
+    if (!listEl) return;
+    listEl.innerHTML = "";
+    if (emptyEl) emptyEl.hidden = emailAccounts.length > 0;
+
+    for (const acc of emailAccounts) {
+      const row = document.createElement("div");
+      row.className = "email-channel-row" + (acc.id === activeEmailAccountId ? " active" : "");
+      row.setAttribute("role", "button");
+      row.tabIndex = 0;
+
+      const badgeClass = acc.provider === "gmail" ? "prov-gmail" : acc.provider === "outlook" ? "prov-outlook" : "prov-smtp";
+      const iconChar = acc.provider === "gmail" ? "G" : acc.provider === "outlook" ? "O" : "@";
+      const cachedCount = (emailMessagesByAcc.get(acc.id) || []).length;
+
+      row.innerHTML = `
+        <div class="email-ch-ico ${badgeClass}">${iconChar}</div>
+        <div class="email-ch-body">
+          <div class="email-ch-top">
+            <strong>${escapeHtml(acc.name)}</strong>
+            <span class="email-ch-prov ${badgeClass}">${emailProviderShort(acc.provider)}</span>
+          </div>
+          <div class="email-ch-sub muted">${escapeHtml(acc.emailAddress)}${cachedCount ? ` · ${cachedCount}` : ""}</div>
+        </div>
+        <button type="button" class="icon-btn xs email-ch-del" title="Remove channel" aria-label="Remove channel">✕</button>
+      `;
+
+      row.addEventListener("click", (e) => {
+        if (e.target.closest(".email-ch-del")) return;
+        openEmailChannel(acc.id);
+      });
+      row.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openEmailChannel(acc.id);
+        }
+      });
+      row.querySelector(".email-ch-del").addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (!confirm(`Remove email channel "${acc.name}"?`)) return;
+        try {
+          await api(`/api/email/accounts/${encodeURIComponent(acc.id)}`, { method: "DELETE" });
+          await window.MAPP_EMAIL?.clearCache(acc.id);
+          emailMessagesByAcc.delete(acc.id);
+          if (activeEmailAccountId === acc.id) {
+            activeEmailAccountId = null;
+            activeEmailMessageId = null;
+          }
+          await refreshEmailAccounts();
+          showToast("Email channel removed");
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+      listEl.appendChild(row);
+    }
+  }
+
+  async function openEmailChannel(accountId) {
+    activeEmailAccountId = accountId;
+    activeEmailMessageId = null;
+    emailFilterQuery = "";
+    const filterInp = $("email-filter-input");
+    if (filterInp) filterInp.value = "";
+    setEmailStatus("");
+
+    const appShell = $("app-view");
+    if (appShell) appShell.classList.add("in-chat");
+
+    renderEmailSidebar();
+    renderEmailReader();
+
+    const acc = activeEmailAccount();
+    if (!acc) return;
+
+    // 1. Hydrate instantly from IndexedDB local email cache if enabled
+    if (emailCacheEnabled() && window.MAPP_EMAIL?.readCache) {
+      const cached = await window.MAPP_EMAIL.readCache(acc.id);
+      if (cached && Array.isArray(cached.messages) && cached.messages.length) {
+        emailMessagesByAcc.set(acc.id, cached.messages);
+        if (!activeEmailMessageId) activeEmailMessageId = cached.messages[0].id;
+        const when = cached.syncedAt ? new Date(cached.syncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+        setEmailStatus(`💾 Loaded ${cached.messages.length} cached emails from IndexedDB${when ? ` (synced ${when})` : ""}.`);
+        renderEmailSidebar();
+        renderEmailReader();
+      }
+    }
+
+    // 2. Attempt silent / direct sync automatically
+    await syncActiveEmailChannel(false);
+  }
+
+  async function syncActiveEmailChannel(interactive = false) {
+    const acc = activeEmailAccount();
+    if (!acc || !window.MAPP_EMAIL) return;
+    const syncBtn = $("btn-email-auth");
+    if (syncBtn) syncBtn.disabled = true;
+    try {
+      setEmailStatus(`Syncing "${acc.name}" via ${emailProviderLabel(acc.provider)}…`);
+      const res = await window.MAPP_EMAIL.syncChannel(acc, {
+        interactive,
+        useCache: emailCacheEnabled(),
+      });
+      emailMessagesByAcc.set(acc.id, res.messages || []);
+      if (res.messages?.length && !res.messages.some((m) => m.id === activeEmailMessageId)) {
+        activeEmailMessageId = res.messages[0].id;
+      }
+      if (res.note) {
+        setEmailStatus(res.note);
+      } else {
+        const cacheHint = emailCacheEnabled() ? " · Saved to IndexedDB" : "";
+        setEmailStatus(`✓ Synced ${(res.messages || []).length} messages via ${emailProviderLabel(acc.provider)}${cacheHint}`);
+      }
+      renderEmailSidebar();
+      renderEmailReader();
+    } catch (err) {
+      if (err.message === "SIGN_IN_REQUIRED") {
+        const sdk = acc.provider === "gmail" ? "Google Identity Services" : "Microsoft MSAL.js";
+        setEmailStatus(`Click "Sign In & Sync" to authorize ${sdk}, or click "Sample Mail" to preview the Email Reader & IndexedDB cache.`);
+      } else {
+        setEmailStatus(err.message || "Email sync failed", true);
+      }
+    } finally {
+      if (syncBtn) syncBtn.disabled = false;
+    }
+  }
+
+  function formatEmailDateShort(dStr) {
+    if (!dStr) return "";
+    const d = new Date(dStr);
+    if (isNaN(d)) return dStr.slice(0, 16);
+    const now = new Date();
+    if (d.toDateString() === now.toDateString()) {
+      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  }
+
+  function renderEmailReader() {
+    const emptyStage = $("email-empty-stage");
+    const readerShell = $("email-reader-shell");
+    if (!emptyStage || !readerShell) return;
+    const acc = activeEmailAccount();
+    if (!acc) {
+      emptyStage.hidden = false;
+      readerShell.hidden = true;
+      return;
+    }
+    emptyStage.hidden = true;
+    readerShell.hidden = false;
+
+    $("email-channel-title").textContent = acc.name;
+    $("email-channel-sub").textContent = acc.emailAddress || "";
+    const badge = $("email-provider-badge");
+    badge.textContent = emailProviderLabel(acc.provider);
+    badge.className = "email-prov-badge " + (acc.provider === "gmail" ? "prov-gmail" : acc.provider === "outlook" ? "prov-outlook" : "prov-smtp");
+
+    const authBtn = $("btn-email-auth");
+    if (authBtn) {
+      authBtn.textContent = (acc.provider === "gmail" || acc.provider === "outlook")
+        ? I18N.t("emailSignInSync")
+        : I18N.t("emailSync");
+    }
+
+    const allMsgs = emailMessagesByAcc.get(acc.id) || [];
+    const q = emailFilterQuery.trim().toLowerCase();
+    const filtered = q
+      ? allMsgs.filter((m) =>
+        (m.subject || "").toLowerCase().includes(q) ||
+        (m.from || "").toLowerCase().includes(q) ||
+        (m.snippet || "").toLowerCase().includes(q))
+      : allMsgs;
+
+    $("email-msg-count").textContent = String(filtered.length);
+    const msgListEl = $("email-msg-list");
+    msgListEl.innerHTML = "";
+
+    if (!filtered.length) {
+      const emptyNote = document.createElement("div");
+      emptyNote.className = "calls-empty";
+      emptyNote.textContent = allMsgs.length
+        ? "No messages match your filter."
+        : 'Inbox empty. Click "Sign In & Sync" / "Sync Inbox", or click "Sample Mail" to test the reader.';
+      msgListEl.appendChild(emptyNote);
+    } else {
+      for (const m of filtered) {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "email-msg-row" + (m.id === activeEmailMessageId ? " active" : "") + (m.unread ? " unread" : "");
+        item.innerHTML = `
+          <div class="email-msg-row-top">
+            <strong class="email-msg-sender">${escapeHtml(m.from || "Unknown")}</strong>
+            <span class="email-msg-date muted">${escapeHtml(formatEmailDateShort(m.date))}</span>
+          </div>
+          <div class="email-msg-subj">${escapeHtml(m.subject || "(No subject)")}</div>
+          <div class="email-msg-snip muted">${escapeHtml(m.snippet || "")}</div>
+        `;
+        item.addEventListener("click", () => {
+          activeEmailMessageId = m.id;
+          m.unread = false;
+          renderEmailReader();
+        });
+        msgListEl.appendChild(item);
+      }
+    }
+
+    // Render selected email body in the reading pane
+    const selected = allMsgs.find((m) => m.id === activeEmailMessageId) || null;
+    const detailEmpty = $("email-detail-empty");
+    const detailView = $("email-detail-view");
+    if (!selected) {
+      detailEmpty.hidden = false;
+      detailView.hidden = true;
+      return;
+    }
+    detailEmpty.hidden = true;
+    detailView.hidden = false;
+    $("email-msg-subject").textContent = selected.subject || "(No subject)";
+    $("email-msg-from").textContent = selected.from || "Unknown";
+    $("email-msg-to").textContent = selected.to || acc.emailAddress || "";
+    const parsedDate = selected.date ? new Date(selected.date) : null;
+    $("email-msg-date").textContent = parsedDate && !isNaN(parsedDate) ? parsedDate.toLocaleString() : (selected.date || "");
+
+    const bodyWrap = $("email-msg-body-wrap");
+    bodyWrap.innerHTML = "";
+    if (selected.bodyHtml) {
+      // Sandboxed iframe safely isolates HTML emails from the app DOM/origin
+      const iframe = document.createElement("iframe");
+      iframe.className = "email-html-frame";
+      iframe.setAttribute("sandbox", "");
+      iframe.setAttribute("title", "Email content");
+      iframe.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.6;color:#111827;background:#ffffff;word-break:break-word;}img{max-width:100%;height:auto;}a{color:#0f766e;}</style></head><body>${selected.bodyHtml}</body></html>`;
+      bodyWrap.appendChild(iframe);
+    } else {
+      const pre = document.createElement("pre");
+      pre.className = "email-plain-body";
+      pre.textContent = selected.bodyText || selected.snippet || "(Empty message)";
+      bodyWrap.appendChild(pre);
+    }
+  }
+
+  function setEmailModalProvider(prov) {
+    emailModalProvider = prov || "gmail";
+    document.querySelectorAll(".email-prov-card").forEach((c) => {
+      c.classList.toggle("active", c.dataset.emailProv === emailModalProvider);
+    });
+    const oauthWrap = $("email-oauth-fields");
+    const smtpWrap = $("email-smtp-fields");
+    const originEl = $("email-origin-hint");
+    if (originEl) originEl.textContent = window.location.origin;
+
+    if (emailModalProvider === "smtp") {
+      if (oauthWrap) oauthWrap.hidden = true;
+      if (smtpWrap) smtpWrap.hidden = false;
+    } else {
+      if (oauthWrap) oauthWrap.hidden = false;
+      if (smtpWrap) smtpWrap.hidden = true;
+      const lbl = $("email-oauth-label");
+      const inp = $("email-in-client-id");
+      const hint = $("email-oauth-hint");
+      if (emailModalProvider === "gmail") {
+        if (lbl) lbl.textContent = "Google OAuth Client ID (Google Identity Services)";
+        if (inp) inp.placeholder = "1234567890-xxxx.apps.googleusercontent.com";
+        if (hint) hint.innerHTML = `Authorized JS origin in Google Cloud Console: <code>${escapeHtml(window.location.origin)}</code> (leave blank to add channel now &amp; test with Sample Mail)`;
+      } else {
+        if (lbl) lbl.textContent = "Microsoft Entra (Azure AD) Client ID (MSAL.js)";
+        if (inp) inp.placeholder = "00000000-0000-0000-0000-000000000000";
+        if (hint) hint.innerHTML = `SPA Redirect URI in Entra ID App Registration: <code>${escapeHtml(window.location.origin)}</code> (leave blank to add channel now &amp; test with Sample Mail)`;
+      }
+    }
+  }
+
+  function openAddEmailModal() {
+    const dlg = $("email-account-dialog");
+    if (!dlg) return;
+    $("email-account-form").reset();
+    showErr($("email-account-error"), "");
+    setEmailModalProvider("gmail");
+    if (!dlg.open) dlg.showModal();
+    $("email-in-name")?.focus();
+  }
+
+  document.querySelectorAll(".email-prov-card").forEach((btn) => {
+    btn.addEventListener("click", () => setEmailModalProvider(btn.dataset.emailProv));
+  });
+  $("btn-add-email-account")?.addEventListener("click", openAddEmailModal);
+  $("btn-email-empty-add")?.addEventListener("click", openAddEmailModal);
+  $("btn-email-back")?.addEventListener("click", () => $("app-view")?.classList.remove("in-chat"));
+
+  $("email-account-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("email-account-error");
+    showErr(errEl, "");
+    const payload = {
+      name: ($("email-in-name").value || "").trim(),
+      provider: emailModalProvider,
+      emailAddress: ($("email-in-address").value || "").trim(),
+    };
+    if (emailModalProvider === "smtp") {
+      payload.imapHost = ($("email-in-imap-host").value || "").trim();
+      payload.imapPort = Number($("email-in-imap-port").value || 993);
+      payload.smtpHost = ($("email-in-smtp-host").value || "").trim();
+      payload.smtpPort = Number($("email-in-smtp-port").value || 587);
+      payload.username = ($("email-in-user").value || "").trim();
+      payload.password = $("email-in-pass").value || "";
+      payload.useTls = !!$("email-in-tls").checked;
+    } else {
+      payload.oauthClientId = ($("email-in-client-id").value || "").trim();
+    }
+
+    const saveBtn = $("btn-email-account-save");
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      const res = await api("/api/email/accounts", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      $("email-account-dialog")?.close();
+      await refreshEmailAccounts();
+      if (res.account?.id) {
+        await openEmailChannel(res.account.id);
+      }
+      showToast(`Email channel "${payload.name}" added`);
+    } catch (err) {
+      showErr(errEl, err.message);
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  });
+
+  $("btn-email-auth")?.addEventListener("click", () => syncActiveEmailChannel(true));
+
+  $("btn-email-sample")?.addEventListener("click", async () => {
+    const acc = activeEmailAccount();
+    if (!acc || !window.MAPP_EMAIL) return;
+    const samples = window.MAPP_EMAIL.buildSampleInbox(acc);
+    emailMessagesByAcc.set(acc.id, samples);
+    activeEmailMessageId = samples[0]?.id || null;
+    if (emailCacheEnabled()) {
+      await window.MAPP_EMAIL.writeCache(acc.id, samples);
+      setEmailStatus(`💾 Loaded ${samples.length} sample emails and cached locally in IndexedDB.`);
+    } else {
+      setEmailStatus(`Loaded ${samples.length} sample emails (IndexedDB caching paused).`);
+    }
+    renderEmailSidebar();
+    renderEmailReader();
+  });
+
+  $("btn-email-clear-cache")?.addEventListener("click", async () => {
+    const acc = activeEmailAccount();
+    if (!acc) return;
+    await window.MAPP_EMAIL?.clearCache(acc.id);
+    emailMessagesByAcc.delete(acc.id);
+    activeEmailMessageId = null;
+    setEmailStatus("Local IndexedDB cache cleared for this channel.");
+    renderEmailSidebar();
+    renderEmailReader();
+  });
+
+  $("email-filter-input")?.addEventListener("input", (e) => {
+    emailFilterQuery = e.target.value || "";
+    renderEmailReader();
+  });
+
+  // =========================================================================
+  // SOCIAL MODULE (Personal & Named Pages · Articles, Photos, Videos, Reactions & Comments)
+  // =========================================================================
+  const SOCIAL_EMOJIS = ["❤️", "👍", "🔥", "😂", "😮", "👏"];
+  let socialPages = [];
+  let socialPosts = [];
+  let activeSocialPageId = ""; // "" => Home Feed
+  let socialComposerKind = "article";
+  let socialSelectedFile = null;
+  let socialPreviewObjectUrl = null;
+  let socialModalKind = "personal";
+  let socialModalCover = "linear-gradient(135deg,#0f766e,#10b981)";
+
+  function mySocialPages() {
+    return socialPages.filter((p) => p.isMine);
+  }
+
+  function activeSocialPage() {
+    if (!activeSocialPageId) return null;
+    return socialPages.find((p) => p.id === activeSocialPageId) || null;
+  }
+
+  async function refreshSocial(silent = false) {
+    if (!me) return;
+    try {
+      const feedUrl = activeSocialPageId
+        ? `/api/social/feed?pageId=${encodeURIComponent(activeSocialPageId)}`
+        : "/api/social/feed";
+      const [pgRes, feedRes] = await Promise.all([
+        api("/api/social/pages"),
+        api(feedUrl),
+      ]);
+      socialPages = Array.isArray(pgRes.pages) ? pgRes.pages : [];
+      socialPosts = Array.isArray(feedRes.posts) ? feedRes.posts : [];
+      if (activeSocialPageId && !socialPages.some((p) => p.id === activeSocialPageId)) {
+        activeSocialPageId = "";
+      }
+      renderSocialSidebar();
+      renderSocialStage();
+    } catch (err) {
+      if (!silent) showToast(err.message);
+    }
+  }
+
+  function renderSocialSidebar() {
+    const homeBtn = $("btn-social-home-feed");
+    if (homeBtn) homeBtn.classList.toggle("active", !activeSocialPageId);
+
+    const myWrap = $("social-my-pages-list");
+    const otherWrap = $("social-other-pages-list");
+    if (!myWrap || !otherWrap) return;
+    myWrap.innerHTML = "";
+    otherWrap.innerHTML = "";
+
+    const mine = socialPages.filter((p) => p.isMine);
+    const others = socialPages.filter((p) => !p.isMine);
+
+    const buildPageRow = (pg) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "social-page-row" + (pg.id === activeSocialPageId ? " active" : "");
+      btn.innerHTML = `
+        <span class="social-page-dot" style="background:${escapeHtml(pg.coverBg || "linear-gradient(135deg,#0f766e,#10b981)")}">${pg.kind === "personal" ? "👤" : "✨"}</span>
+        <div class="social-nav-body">
+          <strong>${escapeHtml(pg.name)}</strong>
+          <span class="muted">${pg.kind === "personal" ? "Personal" : "Page"} · ${pg.postCount || 0} posts</span>
+        </div>
+      `;
+      btn.addEventListener("click", () => openSocialPage(pg.id));
+      return btn;
+    };
+
+    if (!mine.length) {
+      const cta = document.createElement("button");
+      cta.type = "button";
+      cta.className = "social-quick-create-btn";
+      cta.textContent = "+ Create My Personal Page";
+      cta.addEventListener("click", () => createQuickPersonalPage());
+      myWrap.appendChild(cta);
+    } else {
+      for (const pg of mine) myWrap.appendChild(buildPageRow(pg));
+    }
+
+    if (!others.length) {
+      const empty = document.createElement("div");
+      empty.className = "calls-empty";
+      empty.textContent = "No community pages yet.";
+      otherWrap.appendChild(empty);
+    } else {
+      for (const pg of others) otherWrap.appendChild(buildPageRow(pg));
+    }
+  }
+
+  async function openSocialPage(pageId) {
+    activeSocialPageId = pageId || "";
+    const appShell = $("app-view");
+    if (appShell) appShell.classList.add("in-chat");
+    renderSocialSidebar();
+    await refreshSocial();
+  }
+
+  function renderSocialStage() {
+    const pg = activeSocialPage();
+    const hero = $("social-page-hero");
+    const delBtn = $("btn-social-delete-page");
+    if (pg) {
+      $("social-stage-name").textContent = pg.name;
+      $("social-stage-sub").textContent = `${pg.kind === "personal" ? "Personal Page" : "Named Page"} · ${pg.postCount || 0} posts`;
+      if (delBtn) delBtn.hidden = !pg.isMine;
+      if (hero) {
+        hero.hidden = false;
+        $("social-hero-cover").style.background = pg.coverBg || "linear-gradient(135deg,#0f766e,#10b981)";
+        renderAvatar($("social-hero-avatar"), {
+          id: pg.ownerId,
+          nickname: pg.name,
+          hasPhoto: pg.ownerHasPhoto,
+          photoUpdatedAt: pg.ownerPhotoAt,
+        });
+        $("social-hero-title").textContent = pg.name;
+        $("social-hero-kind").textContent = pg.kind === "personal" ? "👤 Personal Page" : "✨ Named Page";
+        $("social-hero-handle").textContent = `@${pg.handle} · by ${pg.ownerName}`;
+        const bioEl = $("social-hero-bio");
+        bioEl.textContent = pg.bio || "";
+        bioEl.hidden = !pg.bio;
+      }
+    } else {
+      $("social-stage-name").textContent = I18N.t("socialHomeFeed");
+      $("social-stage-sub").textContent = I18N.t("socialHomeFeedSub");
+      if (delBtn) delBtn.hidden = true;
+      if (hero) hero.hidden = true;
+    }
+
+    // Composer visibility & page target selector
+    const composerCard = $("social-composer-card");
+    const postForm = $("social-post-form");
+    const noPageCta = $("social-no-page-cta");
+    const pickerWrap = $("social-page-picker-wrap");
+    const pageSelect = $("social-post-page-select");
+    const mine = mySocialPages();
+
+    if (pg && !pg.isMine) {
+      if (composerCard) composerCard.hidden = true;
+    } else {
+      if (composerCard) composerCard.hidden = false;
+      if (!mine.length) {
+        if (noPageCta) noPageCta.hidden = false;
+        if (postForm) postForm.hidden = true;
+        if (pickerWrap) pickerWrap.hidden = true;
+      } else {
+        if (noPageCta) noPageCta.hidden = true;
+        if (postForm) postForm.hidden = false;
+        if (pickerWrap) pickerWrap.hidden = !!pg;
+        if (pageSelect) {
+          const prevVal = pageSelect.value;
+          pageSelect.innerHTML = "";
+          for (const mp of mine) {
+            const opt = document.createElement("option");
+            opt.value = mp.id;
+            opt.textContent = `${mp.kind === "personal" ? "👤 " : "✨ "}${mp.name}`;
+            pageSelect.appendChild(opt);
+          }
+          if (pg && pg.isMine) pageSelect.value = pg.id;
+          else if (mine.some((m) => m.id === prevVal)) pageSelect.value = prevVal;
+        }
+      }
+    }
+
+    renderSocialFeed();
+  }
+
+  function formatRelativeTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d)) return "";
+    const sec = Math.floor((Date.now() - d.getTime()) / 1000);
+    if (sec < 60) return "Just now";
+    if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+    if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  }
+
+  function renderSocialFeed() {
+    const feedEl = $("social-feed-list");
+    if (!feedEl) return;
+    feedEl.innerHTML = "";
+    if (!socialPosts.length) {
+      const empty = document.createElement("div");
+      empty.className = "social-empty-feed";
+      empty.innerHTML = `
+        <div class="social-empty-ico">📸</div>
+        <h3>No posts yet</h3>
+        <p class="muted">Publish an article, photo, or video above to kick off the feed.</p>
+      `;
+      feedEl.appendChild(empty);
+      return;
+    }
+
+    for (const post of socialPosts) {
+      const card = document.createElement("article");
+      card.className = "social-post-card";
+
+      // Header
+      const head = document.createElement("header");
+      head.className = "social-post-head";
+      const av = document.createElement("div");
+      av.className = "avatar sm";
+      renderAvatar(av, {
+        id: post.authorId,
+        nickname: post.authorName,
+        hasPhoto: post.authorHasPhoto,
+        photoUpdatedAt: post.authorPhotoAt,
+      });
+
+      const meta = document.createElement("div");
+      meta.className = "social-post-meta";
+      const kindPill = post.kind === "image" ? "🖼️ Photo" : post.kind === "video" ? "🎬 Video" : "📝 Article";
+      meta.innerHTML = `
+        <div class="social-post-author-row">
+          <button type="button" class="social-post-page-link">${escapeHtml(post.pageName)}</button>
+          <span class="social-post-kind-pill">${kindPill}</span>
+        </div>
+        <div class="muted social-post-sub">${escapeHtml(post.authorName)} · ${escapeHtml(formatRelativeTime(post.createdAt))}</div>
+      `;
+      meta.querySelector(".social-post-page-link").addEventListener("click", () => openSocialPage(post.pageId));
+
+      head.appendChild(av);
+      head.appendChild(meta);
+      if (post.isMine) {
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "icon-btn xs";
+        del.title = "Delete post";
+        del.textContent = "🗑️";
+        del.addEventListener("click", async () => {
+          if (!confirm("Delete this post?")) return;
+          try {
+            await api(`/api/social/posts/${encodeURIComponent(post.id)}`, { method: "DELETE" });
+            await refreshSocial(true);
+            showToast("Post deleted");
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+        head.appendChild(del);
+      }
+      card.appendChild(head);
+
+      // Content (Title + Body)
+      if (post.title || post.body) {
+        const content = document.createElement("div");
+        content.className = "social-post-content" + (post.kind === "article" ? " is-article" : "");
+        if (post.title) {
+          const h3 = document.createElement("h3");
+          h3.className = "social-post-title";
+          h3.textContent = post.title;
+          content.appendChild(h3);
+        }
+        if (post.body) {
+          const p = document.createElement("p");
+          p.className = "social-post-body";
+          p.innerHTML = formatRichText(post.body);
+          content.appendChild(p);
+        }
+        card.appendChild(content);
+      }
+
+      // Media (Instagram-style photo or native Range-streamed video)
+      if (post.mediaUrl) {
+        const mediaWrap = document.createElement("div");
+        mediaWrap.className = "social-post-media";
+        if (post.kind === "video" || (post.mediaMime || "").startsWith("video/")) {
+          const vid = document.createElement("video");
+          vid.src = post.mediaUrl;
+          vid.controls = true;
+          vid.playsInline = true;
+          vid.preload = "metadata";
+          mediaWrap.appendChild(vid);
+        } else {
+          const img = document.createElement("img");
+          img.src = post.mediaUrl;
+          img.alt = post.title || "Photo";
+          img.loading = "lazy";
+          mediaWrap.appendChild(img);
+        }
+        card.appendChild(mediaWrap);
+      }
+
+      // Reactions Bar (❤️ 👍 🔥 😂 😮 👏)
+      const reactBar = document.createElement("div");
+      reactBar.className = "social-react-bar";
+      const reactionMap = new Map((post.reactions || []).map((r) => [r.emoji, r]));
+      for (const em of SOCIAL_EMOJIS) {
+        const rec = reactionMap.get(em);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "social-react-btn" + (rec?.mine ? " active" : "");
+        btn.innerHTML = `<span>${em}</span>${rec?.count ? `<span class="sr-cnt">${rec.count}</span>` : ""}`;
+        btn.addEventListener("click", async () => {
+          try {
+            const res = await api(`/api/social/posts/${encodeURIComponent(post.id)}/react`, {
+              method: "POST",
+              body: JSON.stringify({ emoji: em }),
+            });
+            if (res.post) {
+              const idx = socialPosts.findIndex((x) => x.id === post.id);
+              if (idx >= 0) socialPosts[idx] = res.post;
+              renderSocialFeed();
+            }
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+        reactBar.appendChild(btn);
+      }
+      const cmtCount = document.createElement("span");
+      cmtCount.className = "social-cmt-count muted";
+      const cc = (post.comments || []).length;
+      cmtCount.textContent = `💬 ${cc} ${cc === 1 ? "comment" : "comments"}`;
+      reactBar.appendChild(cmtCount);
+      card.appendChild(reactBar);
+
+      // Comments Section
+      const cmtSection = document.createElement("div");
+      cmtSection.className = "social-comments-section";
+      if (post.comments?.length) {
+        const cList = document.createElement("div");
+        cList.className = "social-comments-list";
+        for (const c of post.comments) {
+          const row = document.createElement("div");
+          row.className = "social-comment-row";
+          const cav = document.createElement("div");
+          cav.className = "avatar xs";
+          renderAvatar(cav, {
+            id: c.authorId,
+            nickname: c.authorName,
+            hasPhoto: c.authorHasPhoto,
+            photoUpdatedAt: c.authorPhotoAt,
+          });
+          const cb = document.createElement("div");
+          cb.className = "social-comment-bubble";
+          cb.innerHTML = `
+            <div class="social-comment-head">
+              <strong>${escapeHtml(c.authorName)}</strong>
+              <span class="muted">${escapeHtml(formatRelativeTime(c.createdAt))}</span>
+            </div>
+            <div class="social-comment-text">${formatRichText(c.body)}</div>
+          `;
+          row.appendChild(cav);
+          row.appendChild(cb);
+          if (c.isMine || post.isMine) {
+            const cDel = document.createElement("button");
+            cDel.type = "button";
+            cDel.className = "icon-btn xs social-cmt-del";
+            cDel.title = "Delete comment";
+            cDel.textContent = "✕";
+            cDel.addEventListener("click", async () => {
+              try {
+                const res = await api(`/api/social/posts/${encodeURIComponent(post.id)}/comments/${encodeURIComponent(c.id)}`, {
+                  method: "DELETE",
+                });
+                if (res.post) {
+                  const idx = socialPosts.findIndex((x) => x.id === post.id);
+                  if (idx >= 0) socialPosts[idx] = res.post;
+                  renderSocialFeed();
+                }
+              } catch (err) {
+                showToast(err.message);
+              }
+            });
+            row.appendChild(cDel);
+          }
+          cList.appendChild(row);
+        }
+        cmtSection.appendChild(cList);
+      }
+
+      const cForm = document.createElement("form");
+      cForm.className = "social-comment-form";
+      cForm.innerHTML = `
+        <input type="text" maxlength="1000" placeholder="Write a comment…" autocomplete="off" />
+        <button type="submit" class="btn ghost xs-btn">Send</button>
+      `;
+      cForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const inp = cForm.querySelector("input");
+        const body = (inp.value || "").trim();
+        if (!body) return;
+        inp.disabled = true;
+        try {
+          const res = await api(`/api/social/posts/${encodeURIComponent(post.id)}/comments`, {
+            method: "POST",
+            body: JSON.stringify({ body }),
+          });
+          if (res.post) {
+            const idx = socialPosts.findIndex((x) => x.id === post.id);
+            if (idx >= 0) socialPosts[idx] = res.post;
+            renderSocialFeed();
+          }
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          inp.disabled = false;
+        }
+      });
+      cmtSection.appendChild(cForm);
+      card.appendChild(cmtSection);
+
+      feedEl.appendChild(card);
+    }
+  }
+
+  function setSocialComposerKind(kind) {
+    socialComposerKind = kind || "article";
+    document.querySelectorAll(".social-comp-tab").forEach((t) => {
+      t.classList.toggle("active", t.dataset.socialKind === socialComposerKind);
+    });
+    const drop = $("social-media-drop");
+    const fileInp = $("social-media-file");
+    const pickLbl = $("social-pick-label");
+    if (socialComposerKind === "article") {
+      if (drop) drop.hidden = true;
+      clearSocialMediaPick();
+    } else if (socialComposerKind === "image") {
+      if (drop) drop.hidden = false;
+      if (fileInp) fileInp.accept = "image/*";
+      if (pickLbl) pickLbl.textContent = "Choose Photo";
+    } else {
+      if (drop) drop.hidden = false;
+      if (fileInp) fileInp.accept = "video/*";
+      if (pickLbl) pickLbl.textContent = "Choose Video";
+    }
+  }
+
+  function clearSocialMediaPick() {
+    socialSelectedFile = null;
+    const fileInp = $("social-media-file");
+    if (fileInp) fileInp.value = "";
+    const fn = $("social-media-filename");
+    if (fn) fn.textContent = "";
+    const clr = $("btn-social-clear-media");
+    if (clr) clr.hidden = true;
+    const prev = $("social-media-preview");
+    if (prev) {
+      prev.innerHTML = "";
+      prev.hidden = true;
+    }
+    if (socialPreviewObjectUrl) {
+      URL.revokeObjectURL(socialPreviewObjectUrl);
+      socialPreviewObjectUrl = null;
+    }
+  }
+
+  async function createQuickPersonalPage() {
+    if (!me) return;
+    try {
+      const res = await api("/api/social/pages", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: "personal",
+          name: `${me.nickname}'s Page`,
+          bio: me.bio || "",
+          coverBg: "linear-gradient(135deg,#0f766e,#10b981)",
+        }),
+      });
+      await refreshSocial();
+      if (res.page?.id) await openSocialPage(res.page.id);
+      showToast("Personal page ready!");
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function openNewSocialPageModal() {
+    const dlg = $("social-page-dialog");
+    if (!dlg) return;
+    $("social-page-form").reset();
+    showErr($("social-page-error"), "");
+    const hasPersonal = mySocialPages().some((p) => p.kind === "personal");
+    setSocialModalKind(hasPersonal ? "named" : "personal");
+    if (!dlg.open) dlg.showModal();
+    $("social-page-name")?.focus();
+  }
+
+  function setSocialModalKind(kind) {
+    socialModalKind = kind === "named" ? "named" : "personal";
+    document.querySelectorAll(".social-type-card").forEach((c) => {
+      c.classList.toggle("active", c.dataset.socialPageKind === socialModalKind);
+    });
+    const nameInp = $("social-page-name");
+    if (nameInp && socialModalKind === "personal" && !nameInp.value.trim() && me) {
+      nameInp.value = `${me.nickname}'s Page`;
+    }
+  }
+
+  $("btn-social-home-feed")?.addEventListener("click", () => openSocialPage(""));
+  $("btn-social-back")?.addEventListener("click", () => $("app-view")?.classList.remove("in-chat"));
+  $("btn-new-social-page")?.addEventListener("click", openNewSocialPageModal);
+  $("btn-social-stage-new-page")?.addEventListener("click", openNewSocialPageModal);
+  $("btn-social-quick-personal")?.addEventListener("click", createQuickPersonalPage);
+
+  document.querySelectorAll(".social-type-card").forEach((btn) => {
+    btn.addEventListener("click", () => setSocialModalKind(btn.dataset.socialPageKind));
+  });
+  document.querySelectorAll(".cover-swatch").forEach((sw) => {
+    sw.addEventListener("click", () => {
+      socialModalCover = sw.dataset.cover;
+      document.querySelectorAll(".cover-swatch").forEach((x) => x.classList.toggle("active", x === sw));
+    });
+  });
+
+  $("social-page-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("social-page-error");
+    showErr(errEl, "");
+    const btn = $("btn-social-page-save");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/social/pages", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: socialModalKind,
+          name: ($("social-page-name").value || "").trim(),
+          bio: ($("social-page-bio").value || "").trim(),
+          coverBg: socialModalCover,
+        }),
+      });
+      $("social-page-dialog")?.close();
+      await refreshSocial();
+      if (res.page?.id) await openSocialPage(res.page.id);
+      showToast("Social page created!");
+    } catch (err) {
+      showErr(errEl, err.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  $("btn-social-delete-page")?.addEventListener("click", async () => {
+    const pg = activeSocialPage();
+    if (!pg || !pg.isMine) return;
+    if (!confirm(`Delete page "${pg.name}" and all its posts?`)) return;
+    try {
+      await api(`/api/social/pages/${encodeURIComponent(pg.id)}`, { method: "DELETE" });
+      activeSocialPageId = "";
+      await refreshSocial();
+      showToast("Page deleted");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  document.querySelectorAll(".social-comp-tab").forEach((t) => {
+    t.addEventListener("click", () => setSocialComposerKind(t.dataset.socialKind));
+  });
+  $("btn-social-pick-media")?.addEventListener("click", () => $("social-media-file")?.click());
+  $("btn-social-clear-media")?.addEventListener("click", clearSocialMediaPick);
+
+  $("social-media-file")?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    clearSocialMediaPick();
+    socialSelectedFile = f;
+    $("social-media-filename").textContent = `${f.name} (${(f.size / (1024 * 1024)).toFixed(2)} MB)`;
+    $("btn-social-clear-media").hidden = false;
+    const prev = $("social-media-preview");
+    socialPreviewObjectUrl = URL.createObjectURL(f);
+    prev.innerHTML = "";
+    if (f.type.startsWith("video/")) {
+      const v = document.createElement("video");
+      v.src = socialPreviewObjectUrl;
+      v.controls = true;
+      v.muted = true;
+      prev.appendChild(v);
+    } else {
+      const img = document.createElement("img");
+      img.src = socialPreviewObjectUrl;
+      img.alt = "Preview";
+      prev.appendChild(img);
+    }
+    prev.hidden = false;
+  });
+
+  $("social-post-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("social-post-error");
+    showErr(errEl, "");
+    const pg = activeSocialPage();
+    const targetPageId = (pg && pg.isMine) ? pg.id : ($("social-post-page-select")?.value || "");
+    if (!targetPageId) {
+      showErr(errEl, "Select or create a page first.");
+      return;
+    }
+    const title = ($("social-post-title").value || "").trim();
+    const body = ($("social-post-body").value || "").trim();
+    if ((socialComposerKind === "image" || socialComposerKind === "video") && !socialSelectedFile) {
+      showErr(errEl, `Choose a ${socialComposerKind} file to upload.`);
+      return;
+    }
+    if (socialComposerKind === "article" && !title && !body) {
+      showErr(errEl, "Write a title or message for your article.");
+      return;
+    }
+
+    const pubBtn = $("btn-social-publish");
+    if (pubBtn) pubBtn.disabled = true;
+    try {
+      let fetchOpts;
+      if (socialSelectedFile) {
+        const fd = new FormData();
+        fd.append("kind", socialComposerKind);
+        fd.append("title", title);
+        fd.append("body", body);
+        fd.append("file", socialSelectedFile);
+        fetchOpts = { method: "POST", body: fd };
+      } else {
+        fetchOpts = {
+          method: "POST",
+          body: JSON.stringify({ kind: socialComposerKind, title, body }),
+        };
+      }
+      await api(`/api/social/pages/${encodeURIComponent(targetPageId)}/posts`, fetchOpts);
+      $("social-post-title").value = "";
+      $("social-post-body").value = "";
+      clearSocialMediaPick();
+      await refreshSocial();
+      showToast("Post published!");
+    } catch (err) {
+      showErr(errEl, err.message);
+    } finally {
+      if (pubBtn) pubBtn.disabled = false;
+    }
   });
 
   // --- Init ---

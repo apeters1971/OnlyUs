@@ -308,6 +308,43 @@
         <div class="calls-empty" data-i18n="searchPrivacyHint">Queries are sent to Startpage and rendered inside OnlyUs. Recent history stays strictly on this device.</div>
       </div>
 
+      <div id="sidebar-social-view" class="sidebar-social-view" hidden>
+        <div class="social-pane-head">
+          <h3 data-i18n="navSocial">Social</h3>
+          <button type="button" id="btn-new-social-page" class="btn primary xs-btn" data-i18n="socialNewPage">+ New Page</button>
+        </div>
+        <div id="social-sidebar-scroll" class="list-pane social-sidebar-scroll">
+          <button type="button" id="btn-social-home-feed" class="social-nav-row active">
+            <span class="social-nav-ico">🌐</span>
+            <div class="social-nav-body">
+              <strong data-i18n="socialHomeFeed">Home Feed</strong>
+              <span class="muted" data-i18n="socialHomeFeedSub">All articles, photos &amp; videos</span>
+            </div>
+          </button>
+
+          <div class="calls-section">
+            <div class="calls-section-label" data-i18n="socialMyPages">My Pages</div>
+            <div id="social-my-pages-list"></div>
+          </div>
+
+          <div class="calls-section">
+            <div class="calls-section-label" data-i18n="socialDiscover">Community Pages</div>
+            <div id="social-other-pages-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="sidebar-email-view" class="sidebar-email-view" hidden>
+        <div class="email-pane-head">
+          <h3 data-i18n="navEmail">Email</h3>
+          <button type="button" id="btn-add-email-account" class="btn primary xs-btn" data-i18n="emailAddAccount">+ Add Account</button>
+        </div>
+        <div id="email-channels-scroll" class="list-pane email-channels-scroll">
+          <div id="email-channels-list"></div>
+          <div id="email-channels-empty" class="calls-empty" data-i18n="emailEmptyChannels">No email channels yet. Click + Add Account to connect Gmail, Outlook, or native SMTP/IMAP.</div>
+        </div>
+      </div>
+
       <div id="sidebar-coming-soon" class="sidebar-coming-soon" hidden>
         <div id="nav-cs-icon" class="nav-cs-orb"></div>
         <h3 id="nav-cs-title"></h3>
@@ -357,6 +394,148 @@
         </div>
 
         <iframe id="search-results-frame" class="search-results-frame" title="Startpage Search Results" sandbox="allow-popups allow-popups-to-escape-sandbox allow-forms" hidden></iframe>
+      </div>
+
+      <!-- EMAIL READER PANE (replaces chat window when an email channel is opened) -->
+      <div id="email-pane" class="email-pane" hidden>
+        <div id="email-empty-stage" class="email-empty-stage">
+          <div class="email-empty-orb">
+            <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M22 7l-8.97 5.7a1.94 1.94 0 01-2.06 0L2 7"/></svg>
+          </div>
+          <h2 data-i18n="emailReaderTitle">OnlyUs Email Reader</h2>
+          <p class="muted" data-i18n="emailReaderSub">Connect Gmail (Google Identity Services + Gmail REST API), Outlook (MSAL.js + Microsoft Graph), or native IMAP/SMTP accounts. Click any named channel on the left to read mail with optional IndexedDB local caching.</p>
+          <button type="button" id="btn-email-empty-add" class="btn primary" data-i18n="emailAddAccount">+ Add Account</button>
+        </div>
+
+        <div id="email-reader-shell" class="email-reader-shell" hidden>
+          <header class="email-reader-header">
+            <button type="button" id="btn-email-back" class="icon-btn mobile-only" aria-label="Back">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <div class="email-reader-title-wrap">
+              <div class="email-reader-title-row">
+                <strong id="email-channel-title">Channel</strong>
+                <span id="email-provider-badge" class="email-prov-badge">GMAIL</span>
+              </div>
+              <span id="email-channel-sub" class="muted">account@example.com</span>
+            </div>
+            <div class="email-reader-actions">
+              <label class="email-cache-toggle" title="Cache messages locally in IndexedDB">
+                <input id="email-cache-checkbox" type="checkbox" checked />
+                <span data-i18n="emailLocalCache">IndexedDB Cache</span>
+              </label>
+              <button type="button" id="btn-email-auth" class="btn primary xs-btn" data-i18n="emailSync">Sync Inbox</button>
+              <button type="button" id="btn-email-sample" class="btn ghost xs-btn" data-i18n="emailLoadSample">Sample Mail</button>
+              <button type="button" id="btn-email-clear-cache" class="btn ghost xs-btn" data-i18n="emailClearCache" title="Clear local IndexedDB cache">Clear Cache</button>
+            </div>
+          </header>
+
+          <div id="email-status-bar" class="email-status-bar" hidden></div>
+
+          <div class="email-reader-split">
+            <div class="email-list-col">
+              <div class="email-list-bar">
+                <input id="email-filter-input" type="search" data-i18n-placeholder="emailFilterPlaceholder" placeholder="Filter inbox messages…" autocomplete="off" />
+                <span id="email-msg-count" class="muted">0</span>
+              </div>
+              <div id="email-msg-list" class="email-msg-list"></div>
+            </div>
+            <div class="email-detail-col">
+              <div id="email-detail-empty" class="email-detail-empty">
+                <p class="muted" data-i18n="emailSelectMessage">Select an email on the left to read it.</p>
+              </div>
+              <article id="email-detail-view" class="email-detail-view" hidden>
+                <header class="email-msg-head">
+                  <h2 id="email-msg-subject">Subject</h2>
+                  <div class="email-msg-meta">
+                    <div><span class="muted">From:</span> <strong id="email-msg-from"></strong></div>
+                    <div><span class="muted">To:</span> <span id="email-msg-to"></span></div>
+                    <div><span class="muted">Date:</span> <span id="email-msg-date"></span></div>
+                  </div>
+                </header>
+                <div id="email-msg-body-wrap" class="email-msg-body-wrap"></div>
+              </article>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SOCIAL FEED & PAGES PANE (Facebook + Instagram style feed in main pane) -->
+      <div id="social-pane" class="social-pane" hidden>
+        <header class="social-stage-header">
+          <button type="button" id="btn-social-back" class="icon-btn mobile-only" aria-label="Back">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <div class="social-stage-title">
+            <strong id="social-stage-name">Social Home Feed</strong>
+            <span id="social-stage-sub" class="muted">Articles, photos &amp; videos from all pages</span>
+          </div>
+          <div class="social-stage-actions">
+            <button type="button" id="btn-social-stage-new-page" class="btn ghost xs-btn" data-i18n="socialNewPage">+ New Page</button>
+            <button type="button" id="btn-social-delete-page" class="btn ghost xs-btn danger-text" hidden data-i18n="delete">Delete Page</button>
+          </div>
+        </header>
+
+        <div id="social-main-scroll" class="social-main-scroll">
+          <div class="social-feed-container">
+            <!-- Page Hero Banner (visible when viewing a specific Personal or Named Page) -->
+            <section id="social-page-hero" class="social-page-hero" hidden>
+              <div id="social-hero-cover" class="social-hero-cover"></div>
+              <div class="social-hero-body">
+                <div id="social-hero-avatar" class="avatar lg"></div>
+                <div class="social-hero-info">
+                  <div class="social-hero-name-row">
+                    <h2 id="social-hero-title">Page Name</h2>
+                    <span id="social-hero-kind" class="social-kind-badge">Personal Page</span>
+                  </div>
+                  <div id="social-hero-handle" class="muted">@handle · Owner</div>
+                  <p id="social-hero-bio" class="social-hero-bio" hidden></p>
+                </div>
+              </div>
+            </section>
+
+            <!-- Post Composer (Article / Photo / Video) -->
+            <section id="social-composer-card" class="social-composer-card">
+              <div class="social-composer-top">
+                <div class="social-composer-tabs" role="tablist">
+                  <button type="button" class="social-comp-tab active" data-social-kind="article">📝 <span data-i18n="socialKindArticle">Article</span></button>
+                  <button type="button" class="social-comp-tab" data-social-kind="image">🖼️ <span data-i18n="socialKindPhoto">Photo</span></button>
+                  <button type="button" class="social-comp-tab" data-social-kind="video">🎬 <span data-i18n="socialKindVideo">Video</span></button>
+                </div>
+                <div id="social-page-picker-wrap" class="social-page-picker-wrap">
+                  <label class="muted" for="social-post-page-select" data-i18n="socialPostAs">Post to:</label>
+                  <select id="social-post-page-select"></select>
+                </div>
+              </div>
+
+              <div id="social-no-page-cta" class="social-no-page-cta" hidden>
+                <span class="muted" data-i18n="socialCreatePageFirst">Create your personal page or a named page to start sharing articles, photos &amp; videos.</span>
+                <button type="button" id="btn-social-quick-personal" class="btn primary xs-btn" data-i18n="socialCreatePersonal">Create My Personal Page</button>
+              </div>
+
+              <form id="social-post-form" class="social-post-form">
+                <input id="social-post-title" type="text" maxlength="140" data-i18n-placeholder="socialTitlePlaceholder" placeholder="Headline / article title (optional for photo & video)…" />
+                <textarea id="social-post-body" rows="3" maxlength="8000" data-i18n-placeholder="socialBodyPlaceholder" placeholder="Share an update, story, photo caption, or video note…"></textarea>
+
+                <div id="social-media-drop" class="social-media-drop" hidden>
+                  <input id="social-media-file" type="file" accept="image/*" hidden />
+                  <button type="button" id="btn-social-pick-media" class="btn ghost sm">📎 <span id="social-pick-label">Choose Photo</span></button>
+                  <span id="social-media-filename" class="muted"></span>
+                  <button type="button" id="btn-social-clear-media" class="icon-btn xs" hidden aria-label="Remove media">✕</button>
+                </div>
+                <div id="social-media-preview" class="social-media-preview" hidden></div>
+
+                <div class="social-composer-foot">
+                  <span id="social-post-error" class="form-error"></span>
+                  <button type="submit" id="btn-social-publish" class="btn primary sm" data-i18n="socialPublish">Publish Post</button>
+                </div>
+              </form>
+            </section>
+
+            <!-- Social Feed Posts -->
+            <div id="social-feed-list" class="social-feed-list"></div>
+          </div>
+        </div>
       </div>
 
       <!-- Empty State -->
@@ -1187,12 +1366,145 @@
     </button>
   </div>
 
+  <!-- ADD EMAIL ACCOUNT MODAL -->
+  <dialog id="email-account-dialog" class="modal">
+    <form id="email-account-form" class="modal-card" method="dialog">
+      <div class="modal-head">
+        <h3 data-i18n="emailAddModalTitle">Add Email Account</h3>
+        <button type="button" class="icon-btn xs" data-close-modal aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="email-provider-cards" role="radiogroup" aria-label="Email provider">
+          <button type="button" class="email-prov-card active" data-email-prov="gmail">
+            <strong>Gmail</strong>
+            <span class="muted">Google Identity Services + Gmail REST API</span>
+          </button>
+          <button type="button" class="email-prov-card" data-email-prov="outlook">
+            <strong>Outlook</strong>
+            <span class="muted">Microsoft MSAL.js + Graph REST API</span>
+          </button>
+          <button type="button" class="email-prov-card" data-email-prov="smtp">
+            <strong>SMTP / IMAP</strong>
+            <span class="muted">Native mail server over TLS</span>
+          </button>
+        </div>
+
+        <label class="field">
+          <span data-i18n="emailChannelName">Channel Name</span>
+          <input id="email-in-name" type="text" maxlength="60" placeholder="e.g. Work Gmail, Personal Outlook, Private Mail…" required />
+        </label>
+        <label class="field">
+          <span data-i18n="emailAddress">Email Address</span>
+          <input id="email-in-address" type="email" maxlength="120" placeholder="you@example.com" required />
+        </label>
+
+        <div id="email-oauth-fields">
+          <label class="field">
+            <span id="email-oauth-label">Google OAuth Client ID</span>
+            <input id="email-in-client-id" type="text" maxlength="200" placeholder="xxxx.apps.googleusercontent.com" />
+          </label>
+          <p id="email-oauth-hint" class="muted small-hint">Authorized JavaScript origin in Google Cloud Console: <code id="email-origin-hint"></code></p>
+        </div>
+
+        <div id="email-smtp-fields" hidden>
+          <div class="email-grid-2">
+            <label class="field">
+              <span>IMAP Host (Inbox)</span>
+              <input id="email-in-imap-host" type="text" placeholder="imap.example.com" />
+            </label>
+            <label class="field">
+              <span>IMAP Port</span>
+              <input id="email-in-imap-port" type="number" value="993" min="1" max="65535" />
+            </label>
+          </div>
+          <div class="email-grid-2">
+            <label class="field">
+              <span>SMTP Host (Outbound)</span>
+              <input id="email-in-smtp-host" type="text" placeholder="smtp.example.com" />
+            </label>
+            <label class="field">
+              <span>SMTP Port</span>
+              <input id="email-in-smtp-port" type="number" value="587" min="1" max="65535" />
+            </label>
+          </div>
+          <div class="email-grid-2">
+            <label class="field">
+              <span>Username</span>
+              <input id="email-in-user" type="text" placeholder="Optional (defaults to email)" />
+            </label>
+            <label class="field">
+              <span>Password / App Password</span>
+              <input id="email-in-pass" type="password" autocomplete="new-password" />
+            </label>
+          </div>
+          <label class="email-tls-row">
+            <input id="email-in-tls" type="checkbox" checked />
+            <span>Use TLS encryption (recommended)</span>
+          </label>
+        </div>
+
+        <p id="email-account-error" class="form-error"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
+        <button type="submit" id="btn-email-account-save" class="btn primary" data-i18n="emailCreateChannel">Add Channel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- CREATE SOCIAL PAGE MODAL -->
+  <dialog id="social-page-dialog" class="modal">
+    <form id="social-page-form" class="modal-card" method="dialog">
+      <div class="modal-head">
+        <h3 data-i18n="socialCreatePageTitle">Create Social Page</h3>
+        <button type="button" class="icon-btn xs" data-close-modal aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="email-provider-cards" role="radiogroup" aria-label="Social page type">
+          <button type="button" class="social-type-card active" data-social-page-kind="personal">
+            <strong>👤 Personal Page</strong>
+            <span class="muted">Your personal profile wall</span>
+          </button>
+          <button type="button" class="social-type-card" data-social-page-kind="named">
+            <strong>✨ Named Page</strong>
+            <span class="muted">Topic, brand, club, or photo journal</span>
+          </button>
+        </div>
+
+        <label class="field">
+          <span data-i18n="socialPageName">Page Name</span>
+          <input id="social-page-name" type="text" maxlength="60" placeholder="e.g. Alpine Photography, Daily Notes…" required />
+        </label>
+        <label class="field">
+          <span data-i18n="socialPageBio">Bio / Description</span>
+          <textarea id="social-page-bio" rows="3" maxlength="320" placeholder="Tell people what this page is about…"></textarea>
+        </label>
+        <div class="field">
+          <span data-i18n="socialCoverStyle">Cover Banner Theme</span>
+          <div id="social-cover-swatches" class="social-cover-swatches">
+            <button type="button" class="cover-swatch active" data-cover="linear-gradient(135deg,#0f766e,#10b981)" style="background:linear-gradient(135deg,#0f766e,#10b981)"></button>
+            <button type="button" class="cover-swatch" data-cover="linear-gradient(135deg,#1d4ed8,#06b6d4)" style="background:linear-gradient(135deg,#1d4ed8,#06b6d4)"></button>
+            <button type="button" class="cover-swatch" data-cover="linear-gradient(135deg,#7c3aed,#ec4899)" style="background:linear-gradient(135deg,#7c3aed,#ec4899)"></button>
+            <button type="button" class="cover-swatch" data-cover="linear-gradient(135deg,#c2410c,#f59e0b)" style="background:linear-gradient(135deg,#c2410c,#f59e0b)"></button>
+            <button type="button" class="cover-swatch" data-cover="linear-gradient(135deg,#1e293b,#475569)" style="background:linear-gradient(135deg,#1e293b,#475569)"></button>
+          </div>
+        </div>
+        <p id="social-page-error" class="form-error"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
+        <button type="submit" id="btn-social-page-save" class="btn primary" data-i18n="socialCreatePageBtn">Create Page</button>
+      </div>
+    </form>
+  </dialog>
+
   <script src="/static/i18n.js"></script>
   <script src="/static/db.js"></script>
   <script src="/static/crypto.js"></script>
   <script src="/static/p2p.js"></script>
   <script src="/static/groupcall.js"></script>
   <script src="/static/streams.js"></script>
+  <script src="/static/email.js"></script>
   <script src="/static/ai.js"></script>
   <script src="/static/app.js"></script>
 </body>

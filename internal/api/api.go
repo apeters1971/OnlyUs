@@ -46,6 +46,8 @@ type Server struct {
 	upgrader            websocket.Upgrader
 	callMu              sync.Mutex
 	calls               map[string]string
+	searchMu            sync.Mutex
+	searchClient        *http.Client
 }
 
 func New(st *store.Store, h *hub.Hub, bot *demo.Bot, opt Options, clientFS, controllerFS fs.FS) *Server {
@@ -132,6 +134,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/streams/{id}/end", s.handleEndStream)
 	mux.HandleFunc("DELETE /api/streams/{id}", s.handleDeleteStream)
 	mux.HandleFunc("GET /api/search", s.handleStartpageSearch)
+	mux.HandleFunc("GET /api/email/accounts", s.handleListEmailAccounts)
+	mux.HandleFunc("POST /api/email/accounts", s.handleCreateEmailAccount)
+	mux.HandleFunc("DELETE /api/email/accounts/{id}", s.handleDeleteEmailAccount)
+	mux.HandleFunc("GET /api/email/accounts/{id}/messages", s.handleListNativeEmailMessages)
+	mux.HandleFunc("POST /api/email/accounts/{id}/send", s.handleSendNativeEmail)
+	mux.HandleFunc("GET /api/social/pages", s.handleListSocialPages)
+	mux.HandleFunc("POST /api/social/pages", s.handleCreateSocialPage)
+	mux.HandleFunc("DELETE /api/social/pages/{id}", s.handleDeleteSocialPage)
+	mux.HandleFunc("GET /api/social/feed", s.handleListSocialFeed)
+	mux.HandleFunc("POST /api/social/pages/{id}/posts", s.handleCreateSocialPost)
+	mux.HandleFunc("GET /api/social/posts/{id}/media", s.handleGetSocialPostMedia)
+	mux.HandleFunc("DELETE /api/social/posts/{id}", s.handleDeleteSocialPost)
+	mux.HandleFunc("POST /api/social/posts/{id}/react", s.handleReactSocialPost)
+	mux.HandleFunc("POST /api/social/posts/{id}/comments", s.handleAddSocialComment)
+	mux.HandleFunc("DELETE /api/social/posts/{id}/comments/{commentId}", s.handleDeleteSocialComment)
 	mux.HandleFunc("GET /api/ai/status", s.handleAIStatus)
 	mux.HandleFunc("POST /api/ai/assist", s.handleAIAssist)
 
