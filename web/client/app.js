@@ -46,6 +46,7 @@
   let draftPreviewPromise = null;
   let typingPeers = new Map(); // convId -> Map<userId, { userId, charCount, direct, updatedAt, timer }>
   let peerReadAt = new Map();  // convId -> ISO string
+  let navTab = "chat";
   let sideTab = "all";
   let favoriteConvIds = new Set();
   let searchQuery = "";
@@ -262,6 +263,7 @@
   document.querySelectorAll(".lang-btn").forEach((b) => b.addEventListener("click", () => {
     I18N.setLang(b.dataset.lang);
     renderSidebar();
+    renderNavRailView();
     if (activeConvId) {
       updateHeaderFavorite();
       updateHeaderTransport();
@@ -763,6 +765,7 @@
     $("auth-view").hidden = true;
     $("app-view").hidden = false;
     loadFavoriteConvs();
+    setNavTab("chat");
     paintMe();
     renderSidebar();
     initP2P();
@@ -1517,6 +1520,11 @@
     const unreadSum = conversations.reduce((s, c) => s + (c.unreadCount || 0), 0);
     $("total-unread").textContent = String(unreadSum);
     $("total-unread").hidden = unreadSum === 0;
+    const railUnread = $("rail-unread");
+    if (railUnread) {
+      railUnread.textContent = unreadSum > 99 ? "99+" : String(unreadSum);
+      railUnread.hidden = unreadSum === 0;
+    }
 
     const favCount = conversations.filter((c) => isFavoriteConv(c.id)).length;
     const favBadge = $("favorites-count");
@@ -1666,6 +1674,64 @@
       renderSidebar();
     });
   });
+
+  // --- Vertical Navigation Rail (Chat | Call | Video | Status | Email) ---
+  const NAV_TAB_META = {
+    call: {
+      titleKey: "navCall",
+      descKey: "navCallDesc",
+      svg: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72 12.84 12.84 0 00.7 2.81 2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45 12.84 12.84 0 002.81.7A2 2 0 0122 16.92z"/></svg>',
+    },
+    video: {
+      titleKey: "navVideo",
+      descKey: "navVideoDesc",
+      svg: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2.5" ry="2.5"/></svg>',
+    },
+    status: {
+      titleKey: "navStatus",
+      descKey: "navStatusDesc",
+      svg: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" stroke-dasharray="15 4.5"/><circle cx="12" cy="12" r="3.2" fill="currentColor" stroke="none"/></svg>',
+    },
+    email: {
+      titleKey: "navEmail",
+      descKey: "navEmailDesc",
+      svg: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M22 7l-8.97 5.7a1.94 1.94 0 01-2.06 0L2 7"/></svg>',
+    },
+  };
+
+  function renderNavRailView() {
+    document.querySelectorAll(".nav-rail-btn").forEach((b) => {
+      const on = b.dataset.navTab === navTab;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", String(on));
+    });
+    const chatView = $("sidebar-chat-view");
+    const csView = $("sidebar-coming-soon");
+    if (!chatView || !csView) return;
+    if (navTab === "chat") {
+      chatView.hidden = false;
+      csView.hidden = true;
+      return;
+    }
+    chatView.hidden = true;
+    csView.hidden = false;
+    const meta = NAV_TAB_META[navTab];
+    if (meta) {
+      $("nav-cs-icon").innerHTML = meta.svg;
+      $("nav-cs-title").textContent = I18N.t(meta.titleKey);
+      $("nav-cs-desc").textContent = I18N.t(meta.descKey);
+    }
+  }
+
+  function setNavTab(tab) {
+    navTab = tab || "chat";
+    renderNavRailView();
+  }
+
+  document.querySelectorAll(".nav-rail-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setNavTab(btn.dataset.navTab));
+  });
+  $("btn-back-to-chat")?.addEventListener("click", () => setNavTab("chat"));
 
   $("search-input").addEventListener("input", (e) => {
     searchQuery = e.target.value;
