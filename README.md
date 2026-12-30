@@ -67,3 +67,8 @@ internal/api/       REST API, Group & Receipt endpoints, WebSocket signaling, Wh
 web/client/         Installable OnlyUs PWA Messenger UI (embedded via go:embed)
 web/controller/     Controller admin dashboard (embedded via go:embed)
 ```
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
+
