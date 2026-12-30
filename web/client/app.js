@@ -769,6 +769,7 @@
       contacts = fresh.contacts || [];
       await decryptConversationPreviews();
       enterApp();
+      maybePromptBiometricLockOnBoot();
     } catch {
       showAuth("login");
     }
@@ -1874,13 +1875,16 @@
     const searchPane = $("search-pane");
     const emailPane = $("email-pane");
     const socialPane = $("social-pane");
+    const calendarPane = $("calendar-pane");
     const showSearch = navTab === "search";
     const showEmail = navTab === "email";
     const showSocial = navTab === "social";
+    const showCalendar = navTab === "calendar";
     if (searchPane) searchPane.hidden = !showSearch;
     if (emailPane) emailPane.hidden = !showEmail;
     if (socialPane) socialPane.hidden = !showSocial;
-    if (showSearch || showEmail || showSocial) {
+    if (calendarPane) calendarPane.hidden = !showCalendar;
+    if (showSearch || showEmail || showSocial || showCalendar) {
       $("empty-state").hidden = true;
       $("active-chat").hidden = true;
     } else {
@@ -1902,6 +1906,7 @@
     const searchView = $("sidebar-search-view");
     const socialView = $("sidebar-social-view");
     const emailView = $("sidebar-email-view");
+    const calView = $("sidebar-calendar-view");
     const csView = $("sidebar-coming-soon");
     if (!chatView || !csView) return;
     chatView.hidden = navTab !== "chat";
@@ -1911,10 +1916,11 @@
     if (searchView) searchView.hidden = navTab !== "search";
     if (socialView) socialView.hidden = navTab !== "social";
     if (emailView) emailView.hidden = navTab !== "email";
+    if (calView) calView.hidden = navTab !== "calendar";
     csView.hidden = (
       navTab === "chat" || navTab === "call" || navTab === "video" ||
       navTab === "streams" || navTab === "status" || navTab === "search" ||
-      navTab === "social" || navTab === "email"
+      navTab === "social" || navTab === "email" || navTab === "calendar"
     );
 
     syncMainPane();
@@ -1951,6 +1957,12 @@
       renderEmailSidebar();
       renderEmailReader();
       refreshEmailAccounts();
+      return;
+    }
+    if (navTab === "calendar" && calView) {
+      renderCalendarSidebar();
+      renderCalendarStage();
+      refreshCalendars();
       return;
     }
     const meta = NAV_TAB_META[navTab];
@@ -6860,7 +6872,7 @@
 
     const ext = $("sp-open-external");
     if (ext) {
-      ext.href = `https://www.startpage.com/sp/search?query=${encodeURIComponent(q)}`;
+      ext.href = `https://search.brave.com/search?q=${encodeURIComponent(q)}`;
       ext.hidden = false;
     }
 
@@ -8219,6 +8231,1155 @@
       showErr(errEl, err.message);
     } finally {
       if (pubBtn) pubBtn.disabled = false;
+    }
+  });
+
+  // =========================================================================
+  // CALENDAR MODULE (iCal / .ics / webcal:// Subscriptions · Month & Agenda)
+  // =========================================================================
+  let calendarsList = [];
+  let activeCalendarId = "all"; // "all" or specific calendar id
+  let calEvents = [];
+  let calViewMode = "month"; // "month" | "agenda"
+  const calNow = new Date();
+  let calCursorYear = calNow.getFullYear();
+  let calCursorMonth = calNow.getMonth(); // 0..11
+  let calSelectedDateKey = formatLocalDateKey(calNow);
+  let calModalSource = "url";
+  let calModalColor = "#10b981";
+  let calModalICSData = "";
+
+  function formatLocalDateKey(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function setCalStatus(msg, isError = false) {
+    const bar = $("cal-status-bar");
+    if (!bar) return;
+    if (!msg) {
+      bar.hidden = true;
+      bar.textContent = "";
+      bar.classList.remove("is-error");
+      return;
+    }
+    bar.hidden = false;
+    bar.textContent = msg;
+    bar.classList.toggle("is-error", !!isError);
+  }
+
+  function calendarHostLabel(cal) {
+    if (!cal.url) return "Local .ics file";
+    try {
+      return new URL(cal.url).hostname;
+    } catch {
+      return "iCal URL";
+    }
+  }
+
+  async function refreshCalendars() {
+    if (!me) return;
+    try {
+      const data = await api("/api/calendars");
+      calendarsList = Array.isArray(data.calendars) ? data.calendars : [];
+      if (activeCalendarId !== "all" && !calendarsList.some((c) => c.id === activeCalendarId)) {
+        activeCalendarId = "all";
+      }
+      renderCalendarSidebar();
+      if (calendarsList.length > 0) {
+        await fetchCalendarEvents();
+      } else {
+        calEvents = [];
+        renderCalendarStage();
+      }
+    } catch (err) {
+      setCalStatus(err.message, true);
+    }
+  }
+
+  function calendarFetchWindow() {
+    // Cover the 6-week month grid cleanly (from 1 week before month start to 2 weeks after month end)
+    const start = new Date(calCursorYear, calCursorMonth, 1);
+    start.setDate(start.getDate() - 7);
+    const end = new Date(calCursorYear, calCursorMonth + 1, 0);
+    end.setDate(end.getDate() + 14);
+    return { from: formatLocalDateKey(start), to: formatLocalDateKey(end) };
+  }
+
+  async function fetchCalendarEvents() {
+    if (!calendarsList.length) {
+      calEvents = [];
+      renderCalendarStage();
+      return;
+    }
+    const { from, to } = calendarFetchWindow();
+    const qs = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+    const url = activeCalendarId === "all"
+      ? `/api/calendars/events?${qs}`
+      : `/api/calendars/${encodeURIComponent(activeCalendarId)}/events?${qs}`;
+
+    setCalStatus("Syncing iCal events…");
+    try {
+      const data = await api(url);
+      calEvents = Array.isArray(data.events) ? data.events : [];
+      if (Array.isArray(data.warnings) && data.warnings.length) {
+        setCalStatus(`Synced with warnings: ${data.warnings.join(" · ")}`, true);
+      } else {
+        setCalStatus("");
+      }
+    } catch (err) {
+      calEvents = [];
+      setCalStatus(err.message || "Failed to load calendar feed", true);
+    }
+    renderCalendarStage();
+  }
+
+  function renderCalendarSidebar() {
+    const allBtn = $("btn-cal-all");
+    const listEl = $("cal-channels-list");
+    const emptyEl = $("cal-channels-empty");
+    if (!listEl) return;
+
+    listEl.innerHTML = "";
+    const hasAny = calendarsList.length > 0;
+    if (emptyEl) emptyEl.hidden = hasAny;
+    if (allBtn) {
+      allBtn.hidden = !hasAny;
+      allBtn.classList.toggle("active", activeCalendarId === "all");
+      const sub = $("cal-all-sub");
+      if (sub) sub.textContent = `${calendarsList.length} ${calendarsList.length === 1 ? "calendar" : "calendars"}`;
+    }
+
+    for (const cal of calendarsList) {
+      const row = document.createElement("div");
+      row.className = "cal-channel-row" + (activeCalendarId === cal.id ? " active" : "");
+      row.setAttribute("role", "button");
+      row.tabIndex = 0;
+      row.innerHTML = `
+        <span class="cal-ch-dot" style="background:${escapeHtml(cal.color || "#10b981")}"></span>
+        <div class="cal-ch-body">
+          <strong>${escapeHtml(cal.name)}</strong>
+          <span class="muted">${escapeHtml(calendarHostLabel(cal))}</span>
+        </div>
+        <button type="button" class="icon-btn xs email-ch-del" title="Remove calendar" aria-label="Remove calendar">✕</button>
+      `;
+      row.addEventListener("click", (e) => {
+        if (e.target.closest(".email-ch-del")) return;
+        selectCalendarChannel(cal.id);
+      });
+      row.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          selectCalendarChannel(cal.id);
+        }
+      });
+      row.querySelector(".email-ch-del").addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (!confirm(`Remove calendar "${cal.name}"?`)) return;
+        try {
+          await api(`/api/calendars/${encodeURIComponent(cal.id)}`, { method: "DELETE" });
+          if (activeCalendarId === cal.id) activeCalendarId = "all";
+          await refreshCalendars();
+          showToast("Calendar removed");
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+      listEl.appendChild(row);
+    }
+  }
+
+  async function selectCalendarChannel(id) {
+    activeCalendarId = id || "all";
+    $("app-view")?.classList.add("in-chat");
+    renderCalendarSidebar();
+    await fetchCalendarEvents();
+  }
+
+  function formatCalEventTime(ev) {
+    if (ev.allDay) return "All day";
+    const s = new Date(ev.start);
+    const e = new Date(ev.end);
+    if (isNaN(s)) return "";
+    const st = s.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (!isNaN(e) && e > s) {
+      const et = e.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      return `${st} – ${et}`;
+    }
+    return st;
+  }
+
+  function formatCalEventShortTime(ev) {
+    if (ev.allDay) return "";
+    const s = new Date(ev.start);
+    if (isNaN(s)) return "";
+    return s.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function renderCalendarStage() {
+    const emptyStage = $("cal-empty-stage");
+    const shell = $("cal-stage-shell");
+    if (!emptyStage || !shell) return;
+
+    if (!calendarsList.length) {
+      emptyStage.hidden = false;
+      shell.hidden = true;
+      return;
+    }
+    emptyStage.hidden = true;
+    shell.hidden = false;
+
+    const selCal = activeCalendarId === "all"
+      ? null
+      : calendarsList.find((c) => c.id === activeCalendarId) || null;
+    const swatch = $("cal-active-swatch");
+    if (selCal) {
+      $("cal-active-name").textContent = selCal.name;
+      $("cal-active-sub").textContent = calendarHostLabel(selCal);
+      if (swatch) swatch.style.background = selCal.color || "#10b981";
+    } else {
+      $("cal-active-name").textContent = I18N.t("calAllCalendars");
+      $("cal-active-sub").textContent = `${calendarsList.length} iCal ${calendarsList.length === 1 ? "feed" : "feeds"}`;
+      if (swatch) swatch.style.background = "linear-gradient(135deg,#10b981,#3b82f6)";
+    }
+
+    const locale = I18N.getLang() === "de" ? "de-DE" : "en-US";
+    const monthTitle = new Date(calCursorYear, calCursorMonth, 1).toLocaleDateString(locale, { month: "long", year: "numeric" });
+    $("cal-month-label").textContent = monthTitle;
+
+    document.querySelectorAll(".cal-view-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.calView === calViewMode);
+    });
+    const monthView = $("cal-month-view");
+    const agendaView = $("cal-agenda-view");
+    if (monthView) monthView.hidden = calViewMode !== "month";
+    if (agendaView) agendaView.hidden = calViewMode !== "agenda";
+
+    // Index events by YYYY-MM-DD (preferring local date for timed events!)
+    const byDay = new Map();
+    for (const ev of calEvents) {
+      let key = ev.dateKey;
+      if (!ev.allDay && ev.start) {
+        const dt = new Date(ev.start);
+        if (!isNaN(dt)) key = formatLocalDateKey(dt);
+      }
+      if (!byDay.has(key)) byDay.set(key, []);
+      byDay.get(key).push(ev);
+    }
+
+    if (calViewMode === "month") {
+      renderCalendarMonthGrid(byDay, locale);
+    } else {
+      renderCalendarAgenda(byDay, locale);
+    }
+    renderCalendarDetailPanel(byDay, locale);
+  }
+
+  function renderCalendarMonthGrid(byDay, locale) {
+    const wdEl = $("cal-weekdays");
+    const gridEl = $("cal-month-grid");
+    if (!wdEl || !gridEl) return;
+
+    // Mon..Sun header
+    wdEl.innerHTML = "";
+    const baseMon = new Date(2024, 0, 1); // Monday
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(baseMon);
+      d.setDate(baseMon.getDate() + i);
+      const cell = document.createElement("div");
+      cell.className = "cal-weekday-cell";
+      cell.textContent = d.toLocaleDateString(locale, { weekday: "short" });
+      wdEl.appendChild(cell);
+    }
+
+    gridEl.innerHTML = "";
+    const first = new Date(calCursorYear, calCursorMonth, 1);
+    const startOffset = (first.getDay() + 6) % 7; // Monday = 0
+    const startDate = new Date(calCursorYear, calCursorMonth, 1 - startOffset);
+    const todayKey = formatLocalDateKey(new Date());
+
+    for (let i = 0; i < 42; i++) {
+      const d = new Date(startDate);
+      d.setDate(startDate.getDate() + i);
+      const key = formatLocalDateKey(d);
+      const inMonth = d.getMonth() === calCursorMonth;
+      const evs = byDay.get(key) || [];
+
+      const cell = document.createElement("button");
+      cell.type = "button";
+      cell.className = "cal-day-cell" +
+        (inMonth ? "" : " is-out") +
+        (key === todayKey ? " is-today" : "") +
+        (key === calSelectedDateKey ? " is-selected" : "");
+
+      const num = document.createElement("span");
+      num.className = "cal-day-num";
+      num.textContent = String(d.getDate());
+      cell.appendChild(num);
+
+      const evWrap = document.createElement("div");
+      evWrap.className = "cal-day-events";
+      const maxVisible = 3;
+      for (const ev of evs.slice(0, maxVisible)) {
+        const pill = document.createElement("div");
+        pill.className = "cal-ev-pill";
+        pill.style.borderLeftColor = ev.calendarColor || "#10b981";
+        pill.style.background = `${ev.calendarColor || "#10b981"}22`;
+        const t = formatCalEventShortTime(ev);
+        pill.textContent = t ? `${t} ${ev.title}` : ev.title;
+        pill.title = `${ev.title}${ev.location ? ` · ${ev.location}` : ""}`;
+        evWrap.appendChild(pill);
+      }
+      if (evs.length > maxVisible) {
+        const more = document.createElement("div");
+        more.className = "cal-ev-more muted";
+        more.textContent = `+${evs.length - maxVisible} more`;
+        evWrap.appendChild(more);
+      }
+      cell.appendChild(evWrap);
+
+      cell.addEventListener("click", () => {
+        calSelectedDateKey = key;
+        renderCalendarStage();
+      });
+      gridEl.appendChild(cell);
+    }
+  }
+
+  function renderCalendarAgenda(byDay, locale) {
+    const agendaEl = $("cal-agenda-view");
+    if (!agendaEl) return;
+    agendaEl.innerHTML = "";
+
+    const monthPrefix = `${calCursorYear}-${String(calCursorMonth + 1).padStart(2, "0")}`;
+    const keys = Array.from(byDay.keys()).filter((k) => k.startsWith(monthPrefix)).sort();
+    if (!keys.length) {
+      agendaEl.innerHTML = `<div class="calls-empty">No events scheduled in this month.</div>`;
+      return;
+    }
+
+    for (const key of keys) {
+      const [y, m, d] = key.split("-").map(Number);
+      const dt = new Date(y, m - 1, d);
+      const group = document.createElement("section");
+      group.className = "cal-agenda-day";
+      const h = document.createElement("h4");
+      h.textContent = dt.toLocaleDateString(locale, { weekday: "long", month: "short", day: "numeric" });
+      group.appendChild(h);
+
+      for (const ev of byDay.get(key)) {
+        const card = document.createElement("div");
+        card.className = "cal-agenda-card";
+        card.style.borderLeftColor = ev.calendarColor || "#10b981";
+        card.innerHTML = `
+          <div class="cal-agenda-top">
+            <strong>${escapeHtml(ev.title)}</strong>
+            <span class="cal-agenda-time">${escapeHtml(formatCalEventTime(ev))}</span>
+          </div>
+          <div class="cal-agenda-meta muted">
+            <span class="cal-meta-tag" style="color:${escapeHtml(ev.calendarColor || "#10b981")}">● ${escapeHtml(ev.calendarName)}</span>
+            ${ev.location ? `<span>📍 ${escapeHtml(ev.location)}</span>` : ""}
+            ${ev.recurring ? `<span>🔁 Recurring</span>` : ""}
+          </div>
+          ${ev.description ? `<p class="cal-agenda-desc">${escapeHtml(ev.description)}</p>` : ""}
+          ${ev.url ? `<a class="cal-agenda-link" href="${escapeHtml(ev.url)}" target="_blank" rel="noopener noreferrer">Open link ↗</a>` : ""}
+        `;
+        card.addEventListener("click", () => {
+          calSelectedDateKey = key;
+          renderCalendarDetailPanel(byDay, locale);
+        });
+        group.appendChild(card);
+      }
+      agendaEl.appendChild(group);
+    }
+  }
+
+  function renderCalendarDetailPanel(byDay, locale) {
+    const dayEl = $("cal-detail-day");
+    const cntEl = $("cal-detail-count");
+    const listEl = $("cal-detail-list");
+    if (!dayEl || !listEl) return;
+
+    const [y, m, d] = calSelectedDateKey.split("-").map(Number);
+    const dt = new Date(y, (m || 1) - 1, d || 1);
+    dayEl.textContent = dt.toLocaleDateString(locale, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+
+    const evs = byDay.get(calSelectedDateKey) || [];
+    if (cntEl) cntEl.textContent = `${evs.length} ${evs.length === 1 ? "event" : "events"}`;
+    listEl.innerHTML = "";
+
+    if (!evs.length) {
+      const empty = document.createElement("div");
+      empty.className = "calls-empty";
+      empty.textContent = "No events on this day.";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    for (const ev of evs) {
+      const card = document.createElement("article");
+      card.className = "cal-detail-card";
+      card.style.borderLeftColor = ev.calendarColor || "#10b981";
+      card.innerHTML = `
+        <div class="cal-detail-time">${escapeHtml(formatCalEventTime(ev))}${ev.recurring ? " · 🔁" : ""}</div>
+        <h4 class="cal-detail-title">${escapeHtml(ev.title)}</h4>
+        <div class="cal-detail-cal muted" style="color:${escapeHtml(ev.calendarColor || "#10b981")}">● ${escapeHtml(ev.calendarName)}</div>
+        ${ev.location ? `<div class="cal-detail-loc">📍 ${escapeHtml(ev.location)}</div>` : ""}
+        ${ev.description ? `<p class="cal-detail-desc">${escapeHtml(ev.description)}</p>` : ""}
+        ${ev.url ? `<a class="cal-agenda-link" href="${escapeHtml(ev.url)}" target="_blank" rel="noopener noreferrer">Open event link ↗</a>` : ""}
+      `;
+      listEl.appendChild(card);
+    }
+  }
+
+  function setCalModalSource(src) {
+    calModalSource = src === "file" ? "file" : "url";
+    document.querySelectorAll(".cal-src-card").forEach((c) => {
+      c.classList.toggle("active", c.dataset.calSrc === calModalSource);
+    });
+    const urlWrap = $("cal-url-wrap");
+    const fileWrap = $("cal-file-wrap");
+    if (urlWrap) urlWrap.hidden = calModalSource !== "url";
+    if (fileWrap) fileWrap.hidden = calModalSource !== "file";
+  }
+
+  function openAddCalendarModal() {
+    const dlg = $("calendar-add-dialog");
+    if (!dlg) return;
+    $("calendar-add-form").reset();
+    calModalICSData = "";
+    $("cal-file-info").textContent = "Select an exported iCalendar (.ics) file from your device.";
+    showErr($("cal-add-error"), "");
+    setCalModalSource("url");
+    if (!dlg.open) dlg.showModal();
+    $("cal-in-name")?.focus();
+  }
+
+  $("btn-add-calendar")?.addEventListener("click", openAddCalendarModal);
+  $("btn-cal-empty-add")?.addEventListener("click", openAddCalendarModal);
+  $("btn-cal-all")?.addEventListener("click", () => selectCalendarChannel("all"));
+  $("btn-cal-back")?.addEventListener("click", () => $("app-view")?.classList.remove("in-chat"));
+  $("btn-cal-refresh")?.addEventListener("click", () => fetchCalendarEvents());
+
+  $("btn-cal-prev")?.addEventListener("click", () => {
+    calCursorMonth--;
+    if (calCursorMonth < 0) { calCursorMonth = 11; calCursorYear--; }
+    fetchCalendarEvents();
+  });
+  $("btn-cal-next")?.addEventListener("click", () => {
+    calCursorMonth++;
+    if (calCursorMonth > 11) { calCursorMonth = 0; calCursorYear++; }
+    fetchCalendarEvents();
+  });
+  $("btn-cal-today")?.addEventListener("click", () => {
+    const now = new Date();
+    calCursorYear = now.getFullYear();
+    calCursorMonth = now.getMonth();
+    calSelectedDateKey = formatLocalDateKey(now);
+    fetchCalendarEvents();
+  });
+
+  document.querySelectorAll(".cal-view-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      calViewMode = b.dataset.calView === "agenda" ? "agenda" : "month";
+      renderCalendarStage();
+    });
+  });
+
+  document.querySelectorAll(".cal-src-card").forEach((b) => {
+    b.addEventListener("click", () => setCalModalSource(b.dataset.calSrc));
+  });
+  document.querySelectorAll(".cal-color-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      calModalColor = b.dataset.calColor || "#10b981";
+      document.querySelectorAll(".cal-color-btn").forEach((x) => x.classList.toggle("active", x === b));
+    });
+  });
+
+  $("cal-in-file")?.addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      calModalICSData = await f.text();
+      $("cal-file-info").textContent = `Loaded ${f.name} (${(f.size / 1024).toFixed(1)} KB)`;
+      const nameInp = $("cal-in-name");
+      if (nameInp && !nameInp.value.trim()) {
+        nameInp.value = f.name.replace(/\.ics$/i, "");
+      }
+    } catch {
+      calModalICSData = "";
+      showErr($("cal-add-error"), "Could not read selected .ics file.");
+    }
+  });
+
+  $("calendar-add-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("cal-add-error");
+    showErr(errEl, "");
+    const name = ($("cal-in-name").value || "").trim();
+    const urlVal = calModalSource === "url" ? ($("cal-in-url").value || "").trim() : "";
+    const icsData = calModalSource === "file" ? calModalICSData : "";
+    if (!name) {
+      showErr(errEl, "Calendar name is required.");
+      return;
+    }
+    if (calModalSource === "url" && !urlVal) {
+      showErr(errEl, "Enter an iCal URL (https:// or webcal://).");
+      return;
+    }
+    if (calModalSource === "file" && !icsData) {
+      showErr(errEl, "Select a local .ics file first.");
+      return;
+    }
+    const saveBtn = $("btn-cal-save");
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      const res = await api("/api/calendars", {
+        method: "POST",
+        body: JSON.stringify({ name, url: urlVal, icsData, color: calModalColor }),
+      });
+      $("calendar-add-dialog")?.close();
+      await refreshCalendars();
+      if (res.calendar?.id) {
+        await selectCalendarChannel(res.calendar.id);
+      }
+      showToast(`Calendar "${name}" added`);
+    } catch (err) {
+      showErr(errEl, err.message);
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  });
+
+  // =========================================================================
+  // ENCRYPTED CHAT BACKUP & BIOMETRIC (TOUCH ID / FACE ID / FINGERPRINT) LOCK
+  // =========================================================================
+  let bioSupport = { available: false, label: "Platform Biometrics", reason: "" };
+  let bioCredentials = [];
+  let appLockedByBiometric = false;
+
+  async function refreshBiometricState() {
+    if (!window.MAPP_BACKUP) return;
+    bioSupport = await window.MAPP_BACKUP.detectBiometricSupport();
+    if (me) {
+      try {
+        const res = await api("/api/biometric/credentials");
+        bioCredentials = Array.isArray(res.credentials) ? res.credentials : [];
+      } catch {
+        bioCredentials = [];
+      }
+    }
+    renderBiometricUI();
+  }
+
+  function renderBiometricUI() {
+    const badge = $("backup-bio-badge");
+    const desc = $("backup-bio-desc");
+    const listEl = $("backup-bio-list");
+    const regBtn = $("btn-bio-register");
+    const lockBtn = $("btn-bio-lock-now");
+    const unlockRow = $("backup-bio-unlock-row");
+    const unlockCb = $("backup-bio-unlock-cb");
+    const signoffPill = $("backup-signoff-pill");
+
+    const hasCreds = bioCredentials.length > 0;
+    if (badge) {
+      if (hasCreds) {
+        badge.textContent = `✓ ${bioCredentials.length} Registered`;
+        badge.className = "backup-bio-badge is-ok";
+      } else if (bioSupport.available) {
+        badge.textContent = `${bioSupport.label} Ready`;
+        badge.className = "backup-bio-badge is-ready";
+      } else {
+        badge.textContent = "Not Available";
+        badge.className = "backup-bio-badge is-warn";
+      }
+    }
+    if (desc && !bioSupport.available && bioSupport.reason) {
+      desc.textContent = `${bioSupport.reason} Account password encryption for backups still works normally.`;
+    }
+    if (regBtn) {
+      regBtn.disabled = !bioSupport.available;
+      regBtn.textContent = `👆 Register ${bioSupport.label}`;
+    }
+    if (lockBtn) lockBtn.hidden = !hasCreds;
+    if (unlockRow) unlockRow.hidden = !hasCreds;
+    if (unlockCb && me && window.MAPP_BACKUP) {
+      unlockCb.checked = window.MAPP_BACKUP.loadBioPrefs(me.id).unlockOnStartup;
+    }
+    if (signoffPill) {
+      if (hasCreds && bioSupport.available) {
+        signoffPill.textContent = `Password + ${bioSupport.label} Required`;
+        signoffPill.className = "backup-signoff-pill is-strong";
+      } else if (bioSupport.available) {
+        signoffPill.textContent = "Password (Register Fingerprint for 2-Factor Sign-Off)";
+        signoffPill.className = "backup-signoff-pill";
+      } else {
+        signoffPill.textContent = "Account Password (AES-256-GCM)";
+        signoffPill.className = "backup-signoff-pill";
+      }
+    }
+
+    if (listEl) {
+      listEl.innerHTML = "";
+      for (const c of bioCredentials) {
+        const row = document.createElement("div");
+        row.className = "backup-bio-row";
+        const used = c.lastUsedAt ? ` · Last used ${formatRelativeTime(c.lastUsedAt)}` : "";
+        row.innerHTML = `
+          <span class="bio-row-ico">👆</span>
+          <div class="bio-row-meta">
+            <strong>${escapeHtml(c.label)}</strong>
+            <span class="muted">Registered ${escapeHtml(formatRelativeTime(c.createdAt))}${escapeHtml(used)}</span>
+          </div>
+          <button type="button" class="icon-btn xs email-ch-del" title="Revoke credential" aria-label="Revoke credential">✕</button>
+        `;
+        row.querySelector(".email-ch-del").addEventListener("click", async () => {
+          if (!confirm(`Remove "${c.label}" from this account?`)) return;
+          try {
+            await api(`/api/biometric/credentials/${encodeURIComponent(c.id)}`, { method: "DELETE" });
+            await refreshBiometricState();
+            showToast("Biometric device removed");
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+        listEl.appendChild(row);
+      }
+    }
+  }
+
+  let controllerBackups = [];
+  let selectedControllerBackupId = "";
+  let backupRestoreSource = "controller";
+
+  function formatBytesShort(n) {
+    if (!n || n < 1024) return `${n || 0} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function setBackupRestoreSource(src) {
+    backupRestoreSource = src === "local" ? "local" : "controller";
+    document.querySelectorAll(".backup-restore-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.restoreSrc === backupRestoreSource);
+    });
+    const ctrlWrap = $("backup-restore-ctrl-wrap");
+    const fileWrap = $("backup-restore-file-wrap");
+    if (ctrlWrap) ctrlWrap.hidden = backupRestoreSource !== "controller";
+    if (fileWrap) fileWrap.hidden = backupRestoreSource !== "local";
+    showErr($("backup-restore-error"), "");
+  }
+
+  async function refreshControllerBackups() {
+    try {
+      const res = await api("/api/backups");
+      controllerBackups = Array.isArray(res.backups) ? res.backups : [];
+    } catch {
+      controllerBackups = [];
+    }
+    if (controllerBackups.length && !controllerBackups.some((b) => b.id === selectedControllerBackupId)) {
+      selectedControllerBackupId = controllerBackups[0].id;
+    } else if (!controllerBackups.length) {
+      selectedControllerBackupId = "";
+    }
+    renderControllerBackups();
+  }
+
+  function renderControllerBackups() {
+    const list = $("backup-ctrl-list");
+    const empty = $("backup-ctrl-empty");
+    if (!list) return;
+    list.innerHTML = "";
+    if (empty) empty.hidden = controllerBackups.length > 0;
+    for (const b of controllerBackups) {
+      const row = document.createElement("div");
+      row.className = "backup-ctrl-row" + (b.id === selectedControllerBackupId ? " selected" : "");
+      row.addEventListener("click", () => {
+        selectedControllerBackupId = b.id;
+        renderControllerBackups();
+      });
+
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "ctrl-backup-pick";
+      radio.className = "backup-ctrl-radio";
+      radio.checked = b.id === selectedControllerBackupId;
+      radio.addEventListener("change", () => {
+        selectedControllerBackupId = b.id;
+        renderControllerBackups();
+      });
+
+      const meta = document.createElement("div");
+      meta.className = "backup-ctrl-meta";
+      const when = new Date(b.createdAt).toLocaleString([], {
+        month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit",
+      });
+      const bioBadge = b.biometricSigned ? ` · 👆 ${b.biometricDevice || "Biometric"}` : "";
+      meta.innerHTML = `<strong>☁️ ${escapeHtml(b.label || b.fileName || "Encrypted Backup")}</strong>
+        <span>${escapeHtml(when)} · ${b.convCount || 0} chats, ${b.msgCount || 0} msgs · ${formatBytesShort(b.sizeBytes)}${escapeHtml(bioBadge)}</span>`;
+
+      const acts = document.createElement("div");
+      acts.className = "backup-ctrl-actions";
+
+      const dlBtn = document.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.className = "icon-btn xs";
+      dlBtn.title = "Download encrypted backup file locally";
+      dlBtn.textContent = "💾";
+      dlBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        try {
+          const resp = await fetch(`/api/backups/${encodeURIComponent(b.id)}`, { credentials: "same-origin" });
+          if (!resp.ok) throw new Error("Download failed");
+          const blob = await resp.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = b.fileName || `onlyus-backup-${b.id}.onlyus-backup`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+          showToast("Downloaded backup copy");
+        } catch (err) {
+          showErr($("backup-restore-error"), err.message || "Download failed");
+        }
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "icon-btn xs";
+      delBtn.title = "Delete backup from Controller";
+      delBtn.textContent = "✕";
+      delBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        if (!confirm(`Delete Controller backup "${b.label || b.fileName}"?`)) return;
+        try {
+          await api(`/api/backups/${encodeURIComponent(b.id)}`, { method: "DELETE" });
+          showToast("Controller backup deleted");
+          await refreshControllerBackups();
+        } catch (err) {
+          showErr($("backup-restore-error"), err.message || "Failed to delete backup");
+        }
+      });
+
+      acts.append(dlBtn, delBtn);
+      row.append(radio, meta, acts);
+      list.appendChild(row);
+    }
+  }
+
+  async function openBackupModal() {
+    const dlg = $("backup-dialog");
+    if (!dlg) return;
+    showErr($("backup-bio-error"), "");
+    showErr($("backup-export-error"), "");
+    showErr($("backup-restore-error"), "");
+    $("backup-restore-summary").hidden = true;
+    $("backup-export-status").textContent = "";
+    $("backup-restore-status").textContent = "";
+    $("backup-export-pw").value = "";
+    $("backup-restore-pw").value = "";
+    const labelInput = $("backup-export-label");
+    if (labelInput && !labelInput.value) {
+      labelInput.placeholder = `${window.MAPP_BACKUP?.detectDeviceLabel?.() || "Device"} Snapshot`;
+    }
+    setBackupRestoreSource(backupRestoreSource);
+    if (!dlg.open) dlg.showModal();
+    await Promise.all([refreshBiometricState(), refreshControllerBackups()]);
+  }
+
+  function showBiometricLockScreen(autoTrigger = false) {
+    const overlay = $("biometric-lock-screen");
+    if (!overlay || !me) return;
+    appLockedByBiometric = true;
+    showErr($("bio-lock-error"), "");
+    $("bio-lock-pw-input").value = "";
+    renderAvatar($("bio-lock-avatar"), me);
+    $("bio-unlock-btn-label").textContent = `Unlock with ${bioSupport.label || "Fingerprint / Face ID"}`;
+    overlay.hidden = false;
+    if (autoTrigger && bioSupport.available && bioCredentials.length > 0) {
+      setTimeout(() => { triggerBiometricAppUnlock(); }, 180);
+    }
+  }
+
+  function hideBiometricLockScreen() {
+    const overlay = $("biometric-lock-screen");
+    if (overlay) overlay.hidden = true;
+    appLockedByBiometric = false;
+    showErr($("bio-lock-error"), "");
+  }
+
+  async function triggerBiometricAppUnlock() {
+    const btn = $("btn-bio-unlock-trigger");
+    showErr($("bio-lock-error"), "");
+    if (btn) btn.disabled = true;
+    try {
+      await window.MAPP_BACKUP.verifyBiometric("unlock");
+      hideBiometricLockScreen();
+      showToast("Unlocked with biometrics");
+    } catch (err) {
+      showErr($("bio-lock-error"), err.message || "Biometric verification failed — try again or use your account password.");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function maybePromptBiometricLockOnBoot() {
+    if (!me || !window.MAPP_BACKUP) return;
+    // Skip lock immediately after an interactive password login in this same page load
+    if (lastEnteredPassword) {
+      lastEnteredPassword = "";
+      refreshBiometricState();
+      return;
+    }
+    const prefs = window.MAPP_BACKUP.loadBioPrefs(me.id);
+    await refreshBiometricState();
+    if (prefs.unlockOnStartup && bioCredentials.length > 0 && bioSupport.available) {
+      showBiometricLockScreen(true);
+    }
+  }
+
+  async function collectChatBackupPayload(onProgress) {
+    const convExports = [];
+    let totalMsgs = 0;
+    let totalP2P = 0;
+
+    for (let i = 0; i < conversations.length; i++) {
+      const c = conversations[i];
+      if (onProgress) onProgress(`Decrypting chat ${i + 1} / ${conversations.length}: ${convTitle(c)}…`);
+
+      let serverMsgs = [];
+      try {
+        const res = await api(`/api/conversations/${encodeURIComponent(c.id)}/messages?limit=500`);
+        serverMsgs = Array.isArray(res.messages) ? res.messages : [];
+      } catch {}
+
+      const p2pMsgs = await DB.listP2PMessages(c.id).catch(() => []);
+      totalP2P += p2pMsgs.length;
+
+      const byId = new Map();
+      for (const m of serverMsgs) byId.set(m.id, { raw: m, source: "server" });
+      for (const m of p2pMsgs) {
+        if (!byId.has(m.id)) byId.set(m.id, { raw: m, source: "p2p" });
+      }
+
+      const sorted = Array.from(byId.values()).sort((a, b) =>
+        new Date(a.raw.createdAt) - new Date(b.raw.createdAt)
+      );
+      const decryptedMsgs = [];
+      for (const entry of sorted) {
+        const m = entry.raw;
+        let plain = null;
+        try {
+          plain = await decryptEnvelope(m, c);
+        } catch {}
+        decryptedMsgs.push({
+          id: m.id,
+          senderId: m.senderId,
+          createdAt: m.createdAt,
+          kind: m.kind,
+          source: entry.source,
+          plaintext: plain,
+          rawEnvelope: entry.source === "p2p" ? m : undefined,
+        });
+      }
+      totalMsgs += decryptedMsgs.length;
+      convExports.push({
+        id: c.id,
+        kind: c.kind,
+        name: convTitle(c),
+        p2pOnly: !!c.p2pOnly,
+        peer: c.peer ? { id: c.peer.id, nickname: c.peer.nickname, handle: c.peer.handle } : null,
+        members: (c.members || []).map((x) => ({ id: x.id, nickname: x.nickname, handle: x.handle })),
+        messages: decryptedMsgs,
+      });
+    }
+
+    const allP2PRaw = await DB.listAllP2PMessages().catch(() => []);
+    let savedEmails = [];
+    let savedCalendars = [];
+    try { savedEmails = (await api("/api/email/accounts")).accounts || []; } catch {}
+    try { savedCalendars = (await api("/api/calendars")).calendars || []; } catch {}
+
+    return {
+      stats: {
+        conversations: convExports.length,
+        messages: totalMsgs,
+        p2pMessages: allP2PRaw.length || totalP2P,
+        emailChannels: savedEmails.length,
+        calendars: savedCalendars.length,
+      },
+      payload: {
+        exportedAt: new Date().toISOString(),
+        user: { id: me.id, email: me.email, handle: me.handle, nickname: me.nickname },
+        identityKeys: { pubJwk: myPubJwk, privJwk: myPrivJwk },
+        conversations: convExports,
+        p2pRawMessages: allP2PRaw,
+        emailChannels: savedEmails,
+        calendars: savedCalendars,
+      },
+    };
+  }
+
+  $("btn-backup-menu")?.addEventListener("click", openBackupModal);
+
+  $("btn-bio-register")?.addEventListener("click", async () => {
+    const btn = $("btn-bio-register");
+    showErr($("backup-bio-error"), "");
+    if (btn) btn.disabled = true;
+    try {
+      const cred = await window.MAPP_BACKUP.registerBiometric();
+      await refreshBiometricState();
+      showToast(`Registered ${cred.label}!`);
+    } catch (err) {
+      showErr($("backup-bio-error"), err.message || "Biometric enrollment cancelled or failed.");
+    } finally {
+      if (btn) btn.disabled = !bioSupport.available;
+    }
+  });
+
+  $("backup-bio-unlock-cb")?.addEventListener("change", (e) => {
+    if (!me || !window.MAPP_BACKUP) return;
+    window.MAPP_BACKUP.saveBioPrefs(me.id, { unlockOnStartup: !!e.target.checked });
+    showToast(e.target.checked ? "Biometric startup unlock enabled" : "Biometric startup unlock disabled");
+  });
+
+  $("btn-bio-lock-now")?.addEventListener("click", () => {
+    $("backup-dialog")?.close();
+    showBiometricLockScreen(false);
+  });
+
+  $("btn-bio-unlock-trigger")?.addEventListener("click", triggerBiometricAppUnlock);
+
+  $("bio-lock-pw-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showErr($("bio-lock-error"), "");
+    const pw = $("bio-lock-pw-input").value || "";
+    if (!pw) return;
+    try {
+      await api("/api/auth/verify-password", { method: "POST", body: JSON.stringify({ password: pw }) });
+      hideBiometricLockScreen();
+      showToast("Unlocked");
+    } catch (err) {
+      showErr($("bio-lock-error"), err.message || "Incorrect account password");
+    }
+  });
+
+  document.querySelectorAll(".backup-restore-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setBackupRestoreSource(btn.dataset.restoreSrc));
+  });
+
+  $("backup-export-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("backup-export-error");
+    const stEl = $("backup-export-status");
+    const btnLocal = $("btn-backup-export-local");
+    const btnCtrl = $("btn-backup-export-controller");
+    const dest = e.submitter?.dataset?.backupDest === "local" ? "local" : "controller";
+
+    showErr(errEl, "");
+    const pw = $("backup-export-pw").value || "";
+    const customLabel = ($("backup-export-label")?.value || "").trim();
+    if (!pw) {
+      showErr(errEl, "Account password is required.");
+      return;
+    }
+
+    if (btnLocal) btnLocal.disabled = true;
+    if (btnCtrl) btnCtrl.disabled = true;
+    try {
+      // 1. Verify the real account password first!
+      stEl.textContent = "Verifying account password…";
+      await api("/api/auth/verify-password", {
+        method: "POST",
+        body: JSON.stringify({ password: pw }),
+      });
+
+      // 2. Require Biometric Sign-Off (Touch ID / Face ID / Android Fingerprint) when registered!
+      let biometricProof = null;
+      if (bioCredentials.length > 0 && bioSupport.available) {
+        stEl.textContent = `Waiting for ${bioSupport.label} sign-off…`;
+        biometricProof = await window.MAPP_BACKUP.verifyBiometric("backup");
+      }
+
+      // 3. Collect and decrypt all client chat contents
+      const { stats, payload } = await collectChatBackupPayload((msg) => {
+        stEl.textContent = msg;
+      });
+
+      // 4. Encrypt archive client-side with AES-256-GCM (PBKDF2 310k iterations)
+      stEl.textContent = "Encrypting backup archive (AES-256-GCM)…";
+      const label = customLabel || `${window.MAPP_BACKUP.detectDeviceLabel()} · ${new Date().toISOString().slice(0, 10)}`;
+      const archive = await window.MAPP_BACKUP.encryptBackupArchive(
+        payload,
+        pw,
+        {
+          label,
+          account: { id: me.id, email: me.email, handle: me.handle, nickname: me.nickname },
+          stats,
+        },
+        biometricProof
+      );
+      const stamp = new Date().toISOString().slice(0, 10);
+      const fileName = `onlyus-backup-${me.handle || "chats"}-${stamp}.onlyus-backup`;
+      const archiveJSON = JSON.stringify(archive, null, 2);
+      const bioTag = biometricProof?.verified ? ` · Signed off with ${biometricProof.deviceLabel}` : "";
+
+      if (dest === "controller") {
+        stEl.textContent = "Pushing encrypted archive to Controller…";
+        const upRes = await fetch("/api/backups", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Backup-Label": label,
+            "X-Backup-Filename": fileName,
+          },
+          body: archiveJSON,
+        });
+        const upData = await upRes.json().catch(() => ({}));
+        if (!upRes.ok) throw new Error(upData.error || `Controller upload failed (${upRes.status})`);
+
+        $("backup-export-pw").value = "";
+        if ($("backup-export-label")) $("backup-export-label").value = "";
+        stEl.textContent = `✓ Pushed to Controller: ${stats.conversations} chats (${stats.messages} msgs)${bioTag}`;
+        showToast("Encrypted backup pushed to Controller!");
+        setBackupRestoreSource("controller");
+        await refreshControllerBackups();
+        if (upData.backup?.id) {
+          selectedControllerBackupId = upData.backup.id;
+          renderControllerBackups();
+        }
+      } else {
+        // Trigger local file download
+        const blob = new Blob([archiveJSON], { type: "application/json" });
+        const dlUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = dlUrl;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
+
+        $("backup-export-pw").value = "";
+        stEl.textContent = `✓ Downloaded locally: ${stats.conversations} chats (${stats.messages} msgs)${bioTag}`;
+        showToast("Encrypted backup downloaded!");
+      }
+    } catch (err) {
+      stEl.textContent = "";
+      showErr(errEl, err.message || "Backup failed.");
+    } finally {
+      if (btnLocal) btnLocal.disabled = false;
+      if (btnCtrl) btnCtrl.disabled = false;
+    }
+  });
+
+  $("backup-restore-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("backup-restore-error");
+    const stEl = $("backup-restore-status");
+    const sumEl = $("backup-restore-summary");
+    const btn = $("btn-backup-restore");
+    showErr(errEl, "");
+    if (sumEl) sumEl.hidden = true;
+
+    const pw = $("backup-restore-pw").value || "";
+    if (!pw) {
+      showErr(errEl, "Enter the account password used to encrypt this backup.");
+      return;
+    }
+
+    let rawText = "";
+    let sourceDesc = "";
+    if (backupRestoreSource === "controller") {
+      if (!selectedControllerBackupId) {
+        showErr(errEl, "Select a Controller backup to restore (or switch to Local File).");
+        return;
+      }
+    } else {
+      const file = $("backup-restore-file").files?.[0];
+      if (!file) {
+        showErr(errEl, "Choose a local .onlyus-backup file first.");
+        return;
+      }
+    }
+
+    if (btn) btn.disabled = true;
+    try {
+      if (bioCredentials.length > 0 && bioSupport.available) {
+        stEl.textContent = `Waiting for ${bioSupport.label} approval…`;
+        await window.MAPP_BACKUP.verifyBiometric("backup");
+      }
+
+      if (backupRestoreSource === "controller") {
+        stEl.textContent = "Downloading encrypted backup from Controller…";
+        const resp = await fetch(`/api/backups/${encodeURIComponent(selectedControllerBackupId)}`, {
+          credentials: "same-origin",
+        });
+        if (!resp.ok) throw new Error(`Failed to fetch Controller backup (${resp.status})`);
+        rawText = await resp.text();
+        const picked = controllerBackups.find((b) => b.id === selectedControllerBackupId);
+        sourceDesc = `☁️ Controller backup "${picked?.label || picked?.fileName || selectedControllerBackupId}"`;
+      } else {
+        const file = $("backup-restore-file").files[0];
+        rawText = await file.text();
+        sourceDesc = `📂 Local file "${file.name}"`;
+      }
+
+      stEl.textContent = "Decrypting backup archive…";
+      const { envelope, payload } = await window.MAPP_BACKUP.decryptBackupArchive(rawText, pw);
+
+      // Restore identity keys if backup matches current user and local key is present
+      let restoredKeys = false;
+      if (payload.identityKeys?.pubJwk && payload.identityKeys?.privJwk && payload.user?.id === me.id) {
+        await DB.saveIdentity(me.id, payload.identityKeys.pubJwk, payload.identityKeys.privJwk);
+        myPubJwk = payload.identityKeys.pubJwk;
+        myPrivJwk = payload.identityKeys.privJwk;
+        myPrivKey = await CRYPTO.importPrivateJWK(myPrivJwk);
+        restoredKeys = true;
+      }
+
+      // Restore all P2P-only IndexedDB messages
+      let restoredP2P = 0;
+      for (const m of (payload.p2pRawMessages || [])) {
+        if (m && m.id && m.conversationId) {
+          await DB.saveP2PMessage(m);
+          restoredP2P++;
+        }
+      }
+
+      await decryptConversationPreviews();
+      renderSidebar();
+      if (activeConvId) await loadMessages(activeConvId);
+
+      const bioInfo = envelope.biometricSignOff?.verified
+        ? `✓ Biometrically signed off by ${envelope.biometricSignOff.deviceLabel} (${new Date(envelope.biometricSignOff.signedAt).toLocaleString()})`
+        : "Password-encrypted backup (no biometric sign-off attached)";
+      const convCount = (payload.conversations || []).length;
+      const msgCount = (payload.conversations || []).reduce((acc, c) => acc + (c.messages?.length || 0), 0);
+
+      if (sumEl) {
+        sumEl.hidden = false;
+        sumEl.innerHTML = `
+          <strong>✓ Backup Decrypted &amp; Restored</strong>
+          <div class="muted">${escapeHtml(sourceDesc)}</div>
+          <div class="muted">${escapeHtml(bioInfo)}</div>
+          <div>Restored <strong>${restoredP2P}</strong> local P2P messages${restoredKeys ? " + E2EE identity key" : ""}. Archive contains <strong>${convCount}</strong> chats and <strong>${msgCount}</strong> decrypted messages.</div>
+        `;
+      }
+      stEl.textContent = "Restore complete";
+      $("backup-restore-pw").value = "";
+      showToast("Backup restored!");
+    } catch (err) {
+      stEl.textContent = "";
+      showErr(errEl, err.message || "Restore failed.");
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 

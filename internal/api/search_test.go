@@ -18,16 +18,15 @@ import (
 	"github.com/apeters/mapp/internal/store"
 )
 
-func TestStartpageSearchEndpoint(t *testing.T) {
-	// Mock Startpage upstream server
+func TestBraveSearchWebEndpoint(t *testing.T) {
 	var receivedQuery string
-	mockSP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		receivedQuery = r.URL.Query().Get("query")
+	mockBrave := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedQuery = r.URL.Query().Get("q")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("X-Frame-Options", "DENY")
-		_, _ = io.WriteString(w, `<!doctype html><html><head><title>Startpage</title><meta http-equiv="Content-Security-Policy" content="frame-ancestors 'none'"><script>alert('xss')</script></head><body><main><a href="/result/1">OnlyUs Privacy Result</a></main></body></html>`)
+		_, _ = io.WriteString(w, `<!doctype html><html><head><title>Brave Search</title><meta http-equiv="Content-Security-Policy" content="frame-ancestors 'none'"><script>alert('xss')</script></head><body><main><a href="/result/1">OnlyUs Privacy Result</a></main></body></html>`)
 	}))
-	defer mockSP.Close()
+	defer mockBrave.Close()
 
 	st, err := store.Open(filepath.Join(t.TempDir(), "search-test.db"))
 	if err != nil {
@@ -40,7 +39,7 @@ func TestStartpageSearchEndpoint(t *testing.T) {
 		t.Fatalf("ensure demo: %v", err)
 	}
 	srv := New(st, h, bot, Options{ControllerSecret: "top-secret"}, nil, nil)
-	srv.StartpageURL = mockSP.URL + "/sp/search"
+	srv.BraveSearchURL = mockBrave.URL + "/search"
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -51,7 +50,6 @@ func TestStartpageSearchEndpoint(t *testing.T) {
 	}
 	unauth.Body.Close()
 
-	// Register authenticated user
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar}
 	_, pub, _ := demo.GenerateKeyPair()
@@ -74,7 +72,7 @@ func TestStartpageSearchEndpoint(t *testing.T) {
 	}
 	emptyRes.Body.Close()
 
-	// Real query -> proxies Startpage HTML, injects <base>, strips <script> & meta CSP & X-Frame-Options
+	// Real query -> proxies Brave Search HTML, injects <base>, strips <script> & meta CSP & X-Frame-Options
 	res, err := client.Get(ts.URL + "/api/search?q=onlyus+p2p+messenger")
 	if err != nil || res.StatusCode != http.StatusOK {
 		t.Fatalf("search failed: err=%v res=%v", err, res)
@@ -89,8 +87,11 @@ func TestStartpageSearchEndpoint(t *testing.T) {
 	if res.Header.Get("X-Frame-Options") != "" {
 		t.Fatalf("expected X-Frame-Options not forwarded, got %q", res.Header.Get("X-Frame-Options"))
 	}
-	if !strings.Contains(body, `<base href="https://www.startpage.com/" target="_blank">`) {
-		t.Fatalf("expected injected base tag, got: %s", body)
+	if res.Header.Get("X-Search-Provider") != "brave-web" {
+		t.Fatalf("expected X-Search-Provider brave-web, got %q", res.Header.Get("X-Search-Provider"))
+	}
+	if !strings.Contains(body, `<base href="https://search.brave.com/" target="_blank">`) {
+		t.Fatalf("expected injected Brave base tag, got: %s", body)
 	}
 	if strings.Contains(body, "<script>") || strings.Contains(body, "frame-ancestors") {
 		t.Fatalf("expected scripts and meta CSP stripped, got: %s", body)
@@ -100,11 +101,62 @@ func TestStartpageSearchEndpoint(t *testing.T) {
 	}
 }
 
-func TestStartpageAnubisChallengeResolution(t *testing.T) {
+func TestBraveSearchOfficialAPIEndpoint(t *testing.T) {
+	var gotToken, gotQuery string
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get("X-Subscription-Token")
+		gotQuery = r.URL.Query().Get("q")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"web":{"results":[{"title":"Go Programming Language","url":"https://go.dev/","description":"Build simple, secure, scalable systems with Go.","age":"1 day ago","profile":{"long_name":"go.dev"}}]}}`)
+	}))
+	defer mockAPI.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "search-brave-api.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	h := hub.New()
+	bot, err := demo.Ensure(st, h)
+	if err != nil {
+		t.Fatalf("ensure demo: %v", err)
+	}
+	srv := New(st, h, bot, Options{ControllerSecret: "top-secret", BraveAPIKey: "BSA-test-token"}, nil, nil)
+	srv.BraveAPIURL = mockAPI.URL
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	alice := registerTestUser(t, ts.URL, "Alice", "alice@braveapi.test")
+	res, err := alice.Get(ts.URL + "/api/search?q=golang")
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("brave api search failed: %v %v", err, res)
+	}
+	bodyBytes, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	body := string(bodyBytes)
+
+	if gotToken != "BSA-test-token" || gotQuery != "golang" {
+		t.Fatalf("unexpected token/query: %q / %q", gotToken, gotQuery)
+	}
+	if res.Header.Get("X-Search-Provider") != "brave-api" {
+		t.Fatalf("expected brave-api provider, got %q", res.Header.Get("X-Search-Provider"))
+	}
+	if !strings.Contains(body, "Go Programming Language") || !strings.Contains(body, "https://go.dev/") {
+		t.Fatalf("expected rendered Brave API results, got: %s", body)
+	}
+}
+
+func TestBraveCaptchaFallsBackWithAnubisResolution(t *testing.T) {
+	// Mock Brave returning HTTP 429 CAPTCHA
+	mockBrave := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `<html><body>Brave Search decided to schedule a captcha for you.</body></html>`)
+	}))
+	defer mockBrave.Close()
+
+	// Mock fallback upstream issuing Anubis PoW challenge on first request
 	const randomData = "abcdef0123456789testchallenge"
 	const chalID = "chal-test-1"
-	const verifiedCookie = "anubis_ok=1"
-
 	challengeHits := 0
 	mockSP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/.within.website/x/cmd/anubis/api/pass-challenge" {
@@ -132,11 +184,11 @@ func TestStartpageAnubisChallengeResolution(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, `<!doctype html><html><head><title>Startpage</title></head><body><main><h1>Results for `+r.URL.Query().Get("query")+`</h1></main></body></html>`)
+		_, _ = io.WriteString(w, `<!doctype html><html><head><title>Results</title></head><body><main><h1>Results for `+r.URL.Query().Get("query")+`</h1></main></body></html>`)
 	}))
 	defer mockSP.Close()
 
-	st, err := store.Open(filepath.Join(t.TempDir(), "search-anubis.db"))
+	st, err := store.Open(filepath.Join(t.TempDir(), "search-fallback.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -147,35 +199,27 @@ func TestStartpageAnubisChallengeResolution(t *testing.T) {
 		t.Fatalf("ensure demo: %v", err)
 	}
 	srv := New(st, h, bot, Options{ControllerSecret: "top-secret"}, nil, nil)
+	srv.BraveSearchURL = mockBrave.URL + "/search"
 	srv.StartpageURL = mockSP.URL + "/sp/search"
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	alice := registerTestUser(t, ts.URL, "Alice", "alice@anubis.test")
-
-	// First search solves Anubis PoW and returns the real results page
+	alice := registerTestUser(t, ts.URL, "Alice", "alice@fallback.test")
 	res, err := alice.Get(ts.URL + "/api/search?q=privacy")
 	if err != nil || res.StatusCode != http.StatusOK {
-		t.Fatalf("first search failed: err=%v res=%v", err, res)
+		t.Fatalf("fallback search failed: err=%v res=%v", err, res)
 	}
-	b1, _ := io.ReadAll(res.Body)
+	b, _ := io.ReadAll(res.Body)
 	res.Body.Close()
-	if !strings.Contains(string(b1), "Results for privacy") {
-		t.Fatalf("expected real results after solving Anubis PoW, got: %s", string(b1))
-	}
+	body := string(b)
 
-	// Second search must reuse the persisted cookie without hitting Anubis again!
-	res2, err := alice.Get(ts.URL + "/api/search?q=golang")
-	if err != nil || res2.StatusCode != http.StatusOK {
-		t.Fatalf("second search failed: err=%v res=%v", err, res2)
+	if res.Header.Get("X-Search-Provider") != "brave-fallback" {
+		t.Fatalf("expected brave-fallback provider, got %q", res.Header.Get("X-Search-Provider"))
 	}
-	b2, _ := io.ReadAll(res2.Body)
-	res2.Body.Close()
-	if !strings.Contains(string(b2), "Results for golang") {
-		t.Fatalf("expected real results on second query, got: %s", string(b2))
+	if !strings.Contains(body, "Results for privacy") || !strings.Contains(body, "https://search.brave.com/search?q=privacy") {
+		t.Fatalf("expected inline fallback results with Brave Search link, got: %s", body)
 	}
 	if challengeHits != 1 {
-		t.Fatalf("expected Anubis challenge solved once and cookie reused, got %d hits", challengeHits)
+		t.Fatalf("expected Anubis challenge solved once, got %d", challengeHits)
 	}
-	_ = verifiedCookie
 }

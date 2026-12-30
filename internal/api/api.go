@@ -28,6 +28,7 @@ type Options struct {
 	ControllerSecret    string
 	CloudflareToken     string
 	CloudflareAccountID string
+	BraveAPIKey         string
 }
 
 type Server struct {
@@ -40,7 +41,11 @@ type Server struct {
 	ControllerSecret    string
 	CloudflareToken     string
 	CloudflareAccountID string
+	BraveAPIKey         string
+	BraveAPIURL         string
+	BraveSearchURL      string
 	StartpageURL        string
+	AllowPrivateCalendarURLs bool
 	ClientFS            fs.FS
 	ControllerFS        fs.FS
 	upgrader            websocket.Upgrader
@@ -48,6 +53,8 @@ type Server struct {
 	calls               map[string]string
 	searchMu            sync.Mutex
 	searchClient        *http.Client
+	bioMu               sync.Mutex
+	bioChallenges       map[string]webauthnChallengeEntry
 }
 
 func New(st *store.Store, h *hub.Hub, bot *demo.Bot, opt Options, clientFS, controllerFS fs.FS) *Server {
@@ -61,6 +68,7 @@ func New(st *store.Store, h *hub.Hub, bot *demo.Bot, opt Options, clientFS, cont
 		ControllerSecret:    opt.ControllerSecret,
 		CloudflareToken:     strings.TrimSpace(opt.CloudflareToken),
 		CloudflareAccountID: strings.TrimSpace(opt.CloudflareAccountID),
+		BraveAPIKey:         strings.TrimSpace(opt.BraveAPIKey),
 		ClientFS:            clientFS,
 		ControllerFS:        controllerFS,
 		calls:               map[string]string{},
@@ -134,6 +142,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/streams/{id}/end", s.handleEndStream)
 	mux.HandleFunc("DELETE /api/streams/{id}", s.handleDeleteStream)
 	mux.HandleFunc("GET /api/search", s.handleStartpageSearch)
+	mux.HandleFunc("GET /api/calendars", s.handleListCalendars)
+	mux.HandleFunc("POST /api/calendars", s.handleCreateCalendar)
+	mux.HandleFunc("GET /api/calendars/events", s.handleListAllCalendarEvents)
+	mux.HandleFunc("GET /api/calendars/{id}/events", s.handleListCalendarEvents)
+	mux.HandleFunc("DELETE /api/calendars/{id}", s.handleDeleteCalendar)
+	mux.HandleFunc("POST /api/auth/verify-password", s.handleVerifyPassword)
+	mux.HandleFunc("GET /api/biometric/credentials", s.handleListBiometricCredentials)
+	mux.HandleFunc("DELETE /api/biometric/credentials/{id}", s.handleDeleteBiometricCredential)
+	mux.HandleFunc("POST /api/biometric/register/begin", s.handleBiometricRegisterBegin)
+	mux.HandleFunc("POST /api/biometric/register/finish", s.handleBiometricRegisterFinish)
+	mux.HandleFunc("POST /api/biometric/verify/begin", s.handleBiometricVerifyBegin)
+	mux.HandleFunc("POST /api/biometric/verify/finish", s.handleBiometricVerifyFinish)
+	mux.HandleFunc("GET /api/backups", s.handleListChatBackups)
+	mux.HandleFunc("POST /api/backups", s.handleUploadChatBackup)
+	mux.HandleFunc("GET /api/backups/{id}", s.handleDownloadChatBackup)
+	mux.HandleFunc("DELETE /api/backups/{id}", s.handleDeleteChatBackup)
 	mux.HandleFunc("GET /api/email/accounts", s.handleListEmailAccounts)
 	mux.HandleFunc("POST /api/email/accounts", s.handleCreateEmailAccount)
 	mux.HandleFunc("DELETE /api/email/accounts/{id}", s.handleDeleteEmailAccount)

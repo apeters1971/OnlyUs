@@ -166,6 +166,13 @@
           </span>
           <span class="nav-rail-label" data-i18n="navEmail">Email</span>
         </button>
+
+        <button type="button" class="nav-rail-btn" data-nav-tab="calendar" role="tab" aria-selected="false" data-i18n-title="navCalendar" title="Calendar">
+          <span class="nav-rail-ico">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2.5"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          </span>
+          <span class="nav-rail-label" data-i18n="navCalendar">Calendar</span>
+        </button>
       </div>
     </nav>
 
@@ -195,6 +202,9 @@
           </button>
           <button type="button" class="icon-btn install-open" aria-label="Install app" data-i18n-title="addApp" title="Add App">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
+          </button>
+          <button type="button" id="btn-backup-menu" class="icon-btn" aria-label="Backup &amp; Biometric Lock" data-i18n-title="backupMenuTitle" title="Backup &amp; Biometric Lock">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l7 4v5c0 5-3 9-7 11-4-2-7-6-7-11V6l7-4z"/><path d="M9.5 11.5a2.5 2.5 0 015 0v2.2"/><path d="M12 11.5v3.5"/></svg>
           </button>
           <button type="button" id="btn-logout" class="icon-btn" aria-label="Sign out" data-i18n-title="signOut" title="Sign out">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
@@ -290,7 +300,7 @@
       <div id="sidebar-search-view" class="sidebar-search-view" hidden>
         <div class="search-pane-head">
           <h3 data-i18n="searchTitle">Private Search</h3>
-          <span class="search-provider-pill">Startpage</span>
+          <span class="search-provider-pill">Brave Search</span>
         </div>
         <form id="sp-side-form" class="sp-side-form">
           <div class="sp-input-row">
@@ -305,7 +315,7 @@
           </div>
           <div id="sp-history-list" class="list-pane sp-history-list"></div>
         </div>
-        <div class="calls-empty" data-i18n="searchPrivacyHint">Queries are sent to Startpage and rendered inside OnlyUs. Recent history stays strictly on this device.</div>
+        <div class="calls-empty" data-i18n="searchPrivacyHint">Queries run via Brave Search and render inside OnlyUs. Recent history stays strictly on this device.</div>
       </div>
 
       <div id="sidebar-social-view" class="sidebar-social-view" hidden>
@@ -345,6 +355,24 @@
         </div>
       </div>
 
+      <div id="sidebar-calendar-view" class="sidebar-calendar-view" hidden>
+        <div class="cal-pane-head">
+          <h3 data-i18n="navCalendar">Calendar</h3>
+          <button type="button" id="btn-add-calendar" class="btn primary xs-btn" data-i18n="calAddBtn">+ Add iCal</button>
+        </div>
+        <div id="cal-channels-scroll" class="list-pane cal-channels-scroll">
+          <button type="button" id="btn-cal-all" class="cal-channel-row active" hidden>
+            <span class="cal-ch-dot" style="background:linear-gradient(135deg,#10b981,#3b82f6)">📅</span>
+            <div class="cal-ch-body">
+              <strong data-i18n="calAllCalendars">All Calendars</strong>
+              <span id="cal-all-sub" class="muted">Combined schedule</span>
+            </div>
+          </button>
+          <div id="cal-channels-list"></div>
+          <div id="cal-channels-empty" class="calls-empty" data-i18n="calEmptyChannels">No iCal calendars yet. Click + Add iCal to subscribe to any .ics / webcal:// URL or import an .ics file.</div>
+        </div>
+      </div>
+
       <div id="sidebar-coming-soon" class="sidebar-coming-soon" hidden>
         <div id="nav-cs-icon" class="nav-cs-orb"></div>
         <h3 id="nav-cs-title"></h3>
@@ -373,7 +401,7 @@
             <input id="sp-main-input" type="search" data-i18n-placeholder="searchWebPlaceholder" placeholder="Search the web privately…" autocomplete="off" />
             <button type="submit" class="btn primary xs-btn" data-i18n="navSearch">Search</button>
           </form>
-          <a id="sp-open-external" class="btn ghost xs-btn" href="https://www.startpage.com/" target="_blank" rel="noopener noreferrer" hidden data-i18n="searchOpenExt">Startpage ↗</a>
+          <a id="sp-open-external" class="btn ghost xs-btn" href="https://search.brave.com/" target="_blank" rel="noopener noreferrer" hidden data-i18n="searchOpenExt">Brave Search ↗</a>
         </header>
 
         <div id="search-empty" class="search-empty-stage">
@@ -381,7 +409,7 @@
             <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
           </div>
           <h2 data-i18n="searchStageTitle">Private Web Search</h2>
-          <p class="muted" data-i18n="searchStageSub">Search via Startpage without leaving OnlyUs. Results render directly inside the app.</p>
+          <p class="muted" data-i18n="searchStageSub">Search via Brave Search without leaving OnlyUs. Results render directly inside the app.</p>
           <form id="sp-hero-form" class="sp-hero-form">
             <input id="sp-hero-input" type="search" data-i18n-placeholder="searchWebPlaceholder" placeholder="Search the web privately…" autocomplete="off" />
             <button type="submit" class="btn primary" data-i18n="navSearch">Search</button>
@@ -390,10 +418,10 @@
 
         <div id="search-loading" class="search-loading" hidden>
           <div class="search-spinner"></div>
-          <span id="search-loading-label" class="muted" data-i18n="searchLoading">Searching Startpage…</span>
+          <span id="search-loading-label" class="muted" data-i18n="searchLoading">Searching Brave Search…</span>
         </div>
 
-        <iframe id="search-results-frame" class="search-results-frame" title="Startpage Search Results" sandbox="allow-popups allow-popups-to-escape-sandbox allow-forms" hidden></iframe>
+        <iframe id="search-results-frame" class="search-results-frame" title="Brave Search Results" sandbox="allow-popups allow-popups-to-escape-sandbox allow-forms" hidden></iframe>
       </div>
 
       <!-- EMAIL READER PANE (replaces chat window when an email channel is opened) -->
@@ -534,6 +562,72 @@
 
             <!-- Social Feed Posts -->
             <div id="social-feed-list" class="social-feed-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- CALENDAR PANE (iCal Month Grid & Agenda view in main chat area) -->
+      <div id="calendar-pane" class="calendar-pane" hidden>
+        <div id="cal-empty-stage" class="cal-empty-stage">
+          <div class="cal-empty-orb">
+            <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2.5"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          </div>
+          <h2 data-i18n="calStageTitle">OnlyUs iCal Calendar</h2>
+          <p class="muted" data-i18n="calStageSub">Subscribe to any Google, Apple iCloud (webcal://), Outlook, Nextcloud, or public .ics calendar — or import a local .ics file. Select any calendar channel on the left to view it here.</p>
+          <button type="button" id="btn-cal-empty-add" class="btn primary" data-i18n="calAddBtn">+ Add iCal</button>
+        </div>
+
+        <div id="cal-stage-shell" class="cal-stage-shell" hidden>
+          <header class="cal-toolbar">
+            <div class="cal-toolbar-left">
+              <button type="button" id="btn-cal-back" class="icon-btn mobile-only" aria-label="Back">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+              </button>
+              <span id="cal-active-swatch" class="cal-active-swatch"></span>
+              <div class="cal-title-meta">
+                <strong id="cal-active-name">All Calendars</strong>
+                <span id="cal-active-sub" class="muted">iCal</span>
+              </div>
+            </div>
+
+            <div class="cal-nav-group">
+              <button type="button" id="btn-cal-prev" class="icon-btn xs" aria-label="Previous month" title="Previous month">‹</button>
+              <button type="button" id="btn-cal-today" class="btn ghost xs-btn" data-i18n="calToday">Today</button>
+              <button type="button" id="btn-cal-next" class="icon-btn xs" aria-label="Next month" title="Next month">›</button>
+              <strong id="cal-month-label" class="cal-month-label">December 2026</strong>
+            </div>
+
+            <div class="cal-toolbar-right">
+              <div class="cal-view-switch" role="tablist">
+                <button type="button" class="cal-view-btn active" data-cal-view="month" data-i18n="calViewMonth">Month</button>
+                <button type="button" class="cal-view-btn" data-cal-view="agenda" data-i18n="calViewAgenda">Agenda</button>
+              </div>
+              <button type="button" id="btn-cal-refresh" class="btn ghost xs-btn" title="Refresh iCal feed">↻</button>
+            </div>
+          </header>
+
+          <div id="cal-status-bar" class="cal-status-bar" hidden></div>
+
+          <div class="cal-body-split">
+            <div class="cal-main-col">
+              <!-- Month Grid -->
+              <div id="cal-month-view" class="cal-month-view">
+                <div id="cal-weekdays" class="cal-weekdays"></div>
+                <div id="cal-month-grid" class="cal-month-grid"></div>
+              </div>
+
+              <!-- Agenda List -->
+              <div id="cal-agenda-view" class="cal-agenda-view" hidden></div>
+            </div>
+
+            <!-- Selected Day & Event Inspector -->
+            <aside id="cal-detail-panel" class="cal-detail-panel">
+              <div class="cal-detail-head">
+                <strong id="cal-detail-day">Selected Day</strong>
+                <span id="cal-detail-count" class="muted">0 events</span>
+              </div>
+              <div id="cal-detail-list" class="cal-detail-list"></div>
+            </aside>
           </div>
         </div>
       </div>
@@ -1498,6 +1592,187 @@
     </form>
   </dialog>
 
+  <!-- ADD ICAL CALENDAR MODAL -->
+  <dialog id="calendar-add-dialog" class="modal">
+    <form id="calendar-add-form" class="modal-card" method="dialog">
+      <div class="modal-head">
+        <h3 data-i18n="calAddModalTitle">Add iCal Calendar</h3>
+        <button type="button" class="icon-btn xs" data-close-modal aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="email-provider-cards" role="radiogroup" aria-label="Calendar source type">
+          <button type="button" class="cal-src-card active" data-cal-src="url">
+            <strong>🌐 iCal URL</strong>
+            <span class="muted">https:// or webcal:// feed</span>
+          </button>
+          <button type="button" class="cal-src-card" data-cal-src="file">
+            <strong>📄 Local .ics File</strong>
+            <span class="muted">Import exported .ics file</span>
+          </button>
+        </div>
+
+        <label class="field">
+          <span data-i18n="calNameLabel">Calendar Name</span>
+          <input id="cal-in-name" type="text" maxlength="80" placeholder="e.g. Work, Family iCloud, Holidays…" required />
+        </label>
+
+        <div id="cal-url-wrap">
+          <label class="field">
+            <span data-i18n="calUrlLabel">iCal Feed URL</span>
+            <input id="cal-in-url" type="text" maxlength="2000" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics or webcal://..." />
+          </label>
+          <p class="muted small-hint">Supports Google Calendar, Apple iCloud (<code>webcal://</code>), Outlook, Nextcloud, and public <code>.ics</code> feeds.</p>
+        </div>
+
+        <div id="cal-file-wrap" hidden>
+          <label class="field">
+            <span data-i18n="calFileLabel">Choose .ics File</span>
+            <input id="cal-in-file" type="file" accept=".ics,text/calendar" />
+          </label>
+          <p id="cal-file-info" class="muted small-hint">Select an exported iCalendar (.ics) file from your device.</p>
+        </div>
+
+        <div class="field">
+          <span data-i18n="calColorLabel">Calendar Color</span>
+          <div id="cal-color-swatches" class="cal-color-swatches">
+            <button type="button" class="cal-color-btn active" data-cal-color="#10b981" style="background:#10b981" aria-label="Emerald"></button>
+            <button type="button" class="cal-color-btn" data-cal-color="#3b82f6" style="background:#3b82f6" aria-label="Blue"></button>
+            <button type="button" class="cal-color-btn" data-cal-color="#8b5cf6" style="background:#8b5cf6" aria-label="Violet"></button>
+            <button type="button" class="cal-color-btn" data-cal-color="#f59e0b" style="background:#f59e0b" aria-label="Amber"></button>
+            <button type="button" class="cal-color-btn" data-cal-color="#ef4444" style="background:#ef4444" aria-label="Red"></button>
+            <button type="button" class="cal-color-btn" data-cal-color="#ec4899" style="background:#ec4899" aria-label="Pink"></button>
+            <button type="button" class="cal-color-btn" data-cal-color="#06b6d4" style="background:#06b6d4" aria-label="Cyan"></button>
+          </div>
+        </div>
+
+        <p id="cal-add-error" class="form-error"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
+        <button type="submit" id="btn-cal-save" class="btn primary" data-i18n="calSaveBtn">Add Calendar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- CHAT BACKUP & BIOMETRIC (TOUCH ID / FACE ID / FINGERPRINT) MODAL -->
+  <dialog id="backup-dialog" class="modal modal-wide">
+    <div class="modal-card backup-modal-card">
+      <div class="modal-head">
+        <h3 data-i18n="backupModalTitle">Encrypted Backup &amp; Biometric Lock</h3>
+        <button type="button" class="icon-btn xs" data-close-modal aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body backup-modal-body">
+        <!-- 1. Biometric Fingerprint / Face ID Section -->
+        <section class="backup-section">
+          <div class="backup-sec-head">
+            <strong data-i18n="bioSectionTitle">👆 Touch ID / Face ID / Fingerprint</strong>
+            <span id="backup-bio-badge" class="backup-bio-badge">Checking…</span>
+          </div>
+          <p id="backup-bio-desc" class="muted small-hint">Register your device's built-in fingerprint or Face ID sensor to sign off encrypted chat backups (in addition to your account password) and unlock OnlyUs.</p>
+          <div id="backup-bio-list" class="backup-bio-list"></div>
+          <div class="backup-bio-actions">
+            <button type="button" id="btn-bio-register" class="btn primary xs-btn" data-i18n="bioRegisterBtn">👆 Register Fingerprint / Face ID</button>
+            <button type="button" id="btn-bio-lock-now" class="btn ghost xs-btn" hidden data-i18n="bioLockNow">🔒 Lock App Now</button>
+          </div>
+          <label id="backup-bio-unlock-row" class="p2p-switch-card backup-switch-card" hidden>
+            <div>
+              <strong data-i18n="bioUnlockToggleTitle">Unlock OnlyUs with Fingerprint / Face ID</strong>
+              <small class="muted" data-i18n="bioUnlockToggleSub">Require Touch ID, Face ID, or Fingerprint when reopening OnlyUs on this device (account password remains available as fallback).</small>
+            </div>
+            <input id="backup-bio-unlock-cb" type="checkbox" class="toggle-input" />
+          </label>
+          <p id="backup-bio-error" class="form-error"></p>
+        </section>
+
+        <!-- 2. Export Encrypted Chat Backup (Download Locally OR Push to Controller) -->
+        <section class="backup-section">
+          <div class="backup-sec-head">
+            <strong data-i18n="backupExportTitle">🔐 Create Encrypted Chat Backup</strong>
+            <span id="backup-signoff-pill" class="backup-signoff-pill">Password + Biometric</span>
+          </div>
+          <p class="muted small-hint" data-i18n="backupExportSub">Encrypts your E2EE keys, all chats (including P2P-only IndexedDB messages), email channels &amp; calendars locally with AES-256-GCM before downloading or pushing to the Controller (zero plaintext on server).</p>
+          <form id="backup-export-form" class="backup-form">
+            <div class="backup-grid-2">
+              <label class="field">
+                <span data-i18n="backupAccountPw">Account Password (required)</span>
+                <input id="backup-export-pw" type="password" autocomplete="current-password" placeholder="OnlyUs account password…" required />
+              </label>
+              <label class="field">
+                <span data-i18n="backupLabelOptional">Backup Label (optional)</span>
+                <input id="backup-export-label" type="text" maxlength="80" placeholder="e.g. MacBook Pro, iPhone…" />
+              </label>
+            </div>
+            <div class="backup-dest-btns">
+              <button type="submit" id="btn-backup-export-local" data-backup-dest="local" class="btn ghost sm" data-i18n="backupDownloadLocal">💾 Download Locally</button>
+              <button type="submit" id="btn-backup-export-controller" data-backup-dest="controller" class="btn primary sm" data-i18n="backupPushController">☁️ Push to Controller</button>
+            </div>
+            <span id="backup-export-status" class="muted small-hint"></span>
+            <p id="backup-export-error" class="form-error"></p>
+          </form>
+        </section>
+
+        <!-- 3. Restore Encrypted Chat Backup (From Controller OR Local File) -->
+        <section class="backup-section">
+          <div class="backup-sec-head">
+            <strong data-i18n="backupRestoreTitle">📂 Restore Encrypted Backup</strong>
+            <div class="cal-view-switch" role="tablist">
+              <button type="button" class="backup-restore-tab active" data-restore-src="controller" data-i18n="backupSrcController">☁️ Controller</button>
+              <button type="button" class="backup-restore-tab" data-restore-src="local" data-i18n="backupSrcLocal">📂 Local File</button>
+            </div>
+          </div>
+          <form id="backup-restore-form" class="backup-form">
+            <div id="backup-restore-ctrl-wrap">
+              <div id="backup-ctrl-list" class="backup-ctrl-list"></div>
+              <div id="backup-ctrl-empty" class="calls-empty small-empty" data-i18n="backupCtrlEmpty">No backups pushed to the Controller yet. Click "☁️ Push to Controller" above to save an encrypted snapshot for this account.</div>
+            </div>
+
+            <div id="backup-restore-file-wrap" hidden>
+              <label class="field">
+                <span data-i18n="backupChooseFile">Choose .onlyus-backup file</span>
+                <input id="backup-restore-file" type="file" accept=".onlyus-backup,.json,application/json" />
+              </label>
+            </div>
+
+            <label class="field">
+              <span data-i18n="backupRestorePw">Account Password used for backup</span>
+              <input id="backup-restore-pw" type="password" autocomplete="current-password" placeholder="Password to decrypt archive…" required />
+            </label>
+            <div class="backup-form-foot">
+              <span id="backup-restore-status" class="muted small-hint"></span>
+              <button type="submit" id="btn-backup-restore" class="btn primary sm" data-i18n="backupRestoreBtn">🔓 Decrypt &amp; Restore</button>
+            </div>
+            <p id="backup-restore-error" class="form-error"></p>
+          </form>
+          <div id="backup-restore-summary" class="backup-restore-summary" hidden></div>
+        </section>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" data-close-modal data-i18n="close">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- BIOMETRIC / TOUCH ID / FACE ID APP LOCK OVERLAY -->
+  <div id="biometric-lock-screen" class="biometric-lock-screen" hidden role="dialog" aria-modal="true" aria-label="OnlyUs Biometric Lock">
+    <div class="bio-lock-card">
+      <div class="bio-lock-logo">
+        <img src="/static/logo.png" alt="OnlyUs" />
+      </div>
+      <div id="bio-lock-avatar" class="avatar md"></div>
+      <h2 id="bio-lock-title" data-i18n="bioLockTitle">OnlyUs is Locked</h2>
+      <p id="bio-lock-sub" class="muted" data-i18n="bioLockSub">Verify with Touch ID, Face ID, or Fingerprint to unlock your encrypted chats.</p>
+      <button type="button" id="btn-bio-unlock-trigger" class="btn primary bio-unlock-big-btn">
+        👆 <span id="bio-unlock-btn-label" data-i18n="bioUnlockNow">Unlock with Fingerprint / Face ID</span>
+      </button>
+      <div class="bio-lock-divider"><span class="muted">or unlock with account password</span></div>
+      <form id="bio-lock-pw-form" class="bio-lock-pw-form">
+        <input id="bio-lock-pw-input" type="password" autocomplete="current-password" placeholder="Account password…" required />
+        <button type="submit" class="btn ghost sm" data-i18n="unlock">Unlock</button>
+      </form>
+      <p id="bio-lock-error" class="form-error"></p>
+    </div>
+  </div>
+
   <script src="/static/i18n.js"></script>
   <script src="/static/db.js"></script>
   <script src="/static/crypto.js"></script>
@@ -1505,6 +1780,7 @@
   <script src="/static/groupcall.js"></script>
   <script src="/static/streams.js"></script>
   <script src="/static/email.js"></script>
+  <script src="/static/backup.js"></script>
   <script src="/static/ai.js"></script>
   <script src="/static/app.js"></script>
 </body>

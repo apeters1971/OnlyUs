@@ -78,10 +78,16 @@ func main() {
 		log.Printf("voice transcription: on-device Web Speech + Cloudflare Whisper")
 	}
 
+	braveKey := strings.TrimSpace(os.Getenv("BRAVE_API_KEY"))
+	if braveKey != "" {
+		log.Printf("private search: Brave Search API enabled")
+	}
+
 	srv := api.New(st, h, bot, api.Options{
 		ControllerSecret:    secret,
 		CloudflareToken:     cfToken,
 		CloudflareAccountID: cfAccount,
+		BraveAPIKey:         braveKey,
 	}, clientFS, controllerFS)
 
 	cert := strings.TrimSpace(*certFile)

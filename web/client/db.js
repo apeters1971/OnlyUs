@@ -73,6 +73,16 @@ window.MAPP_DB = (() => {
     });
   }
 
+  async function listAllP2PMessages() {
+    const db = await open();
+    return new Promise((resolve, reject) => {
+      const t = db.transaction("p2pMessages", "readonly");
+      const req = t.objectStore("p2pMessages").getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
   // P2P-Only Outbox Queue: holds messages locally until target peer's direct WebRTC DataChannel opens!
   async function enqueueP2POutbox(peerId, conversationId, msg, encryptedMediaBytes = null) {
     const key = `${msg.id}:${peerId}`;
@@ -143,6 +153,7 @@ window.MAPP_DB = (() => {
     saveP2PMessage,
     getP2PMessage,
     listP2PMessages,
+    listAllP2PMessages,
     enqueueP2POutbox,
     listOutboxForPeer,
     removeOutboxItem,

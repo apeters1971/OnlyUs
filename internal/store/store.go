@@ -299,6 +299,40 @@ func (s *Store) migrate() error {
 			created_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_social_comments_post ON social_comments(post_id, created_at ASC)`,
+		`CREATE TABLE IF NOT EXISTS calendar_subscriptions (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			url TEXT NOT NULL DEFAULT '',
+			ics_data TEXT NOT NULL DEFAULT '',
+			color TEXT NOT NULL DEFAULT '#10b981',
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_calendars_user ON calendar_subscriptions(user_id, created_at)`,
+		`CREATE TABLE IF NOT EXISTS webauthn_credentials (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			label TEXT NOT NULL,
+			spki_der TEXT NOT NULL,
+			alg INTEGER NOT NULL DEFAULT -7,
+			sign_count INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			last_used_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_webauthn_user ON webauthn_credentials(user_id, created_at)`,
+		`CREATE TABLE IF NOT EXISTS chat_backups (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			label TEXT NOT NULL DEFAULT '',
+			file_name TEXT NOT NULL,
+			size_bytes INTEGER NOT NULL DEFAULT 0,
+			conv_count INTEGER NOT NULL DEFAULT 0,
+			msg_count INTEGER NOT NULL DEFAULT 0,
+			biometric_signed INTEGER NOT NULL DEFAULT 0,
+			biometric_device TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_chat_backups_user ON chat_backups(user_id, created_at DESC)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
