@@ -57,6 +57,7 @@
   let statusViewer = null;
   let searchQuery = "";
   let replyToMsg = null;
+  let replyToStatus = null;
   let editingMsg = null;
   let ws = null;
   let wsReconnectTimer = null;
@@ -2339,13 +2340,130 @@
     closeStatusViewer();
     openStatusComposer();
   });
-  $("sv-reply")?.addEventListener("click", () => {
+  const STATUS_BG_STOPS = {
+    emerald: ["#065f46", "#10b981"],
+    midnight: ["#020617", "#1e293b"],
+    ocean: ["#0c4a6e", "#38bdf8"],
+    sunset: ["#7c2d12", "#f59e0b"],
+    violet: ["#3b0764", "#c084fc"],
+    crimson: ["#7f1d1d", "#fb7185"],
+  };
+
+  function renderTextStatusThumbData(text, bg) {
+    try {
+      const size = 144;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      const [c0, c1] = STATUS_BG_STOPS[bg] || STATUS_BG_STOPS.emerald;
+      const grad = ctx.createLinearGradient(0, 0, size, size);
+      grad.addColorStop(0, c0);
+      grad.addColorStop(1, c1);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 17px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+      const lines = [];
+      let line = "";
+      for (const w of words) {
+        const test = line ? line + " " + w : w;
+        if (ctx.measureText(test).width > size - 22 && line) {
+          lines.push(line);
+          line = w;
+          if (lines.length >= 4) break;
+        } else {
+          line = test;
+        }
+      }
+      if (line && lines.length < 4) lines.push(line);
+      const lh = 21;
+      const startY = size / 2 - ((lines.length - 1) * lh) / 2;
+      lines.forEach((ln, i) => ctx.fillText(ln, size / 2, startY + i * lh, size - 18));
+      return canvas.toDataURL("image/jpeg", 0.82);
+    } catch {
+      return "";
+    }
+  }
+
+  function captureMediaElementThumbData(el) {
+    try {
+      const sw = el.videoWidth || el.naturalWidth || 0;
+      const sh = el.videoHeight || el.naturalHeight || 0;
+      if (!sw || !sh) return "";
+      const size = 144;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      const scale = Math.max(size / sw, size / sh);
+      const dw = sw * scale;
+      const dh = sh * scale;
+      ctx.drawImage(el, (size - dw) / 2, (size - dh) / 2, dw, dh);
+      return canvas.toDataURL("image/jpeg", 0.78);
+    } catch {
+      return "";
+    }
+  }
+
+  function captureStatusReplySnapshot(curList, item) {
+    if (!curList || !item) return null;
+    let thumbData = "";
+    if (item.kind === "image") {
+      const img = $("sv-content")?.querySelector("img");
+      if (img) thumbData = captureMediaElementThumbData(img);
+    } else if (item.kind === "video") {
+      const vid = $("sv-content")?.querySelector("video");
+      if (vid) thumbData = captureMediaElementThumbData(vid);
+    } else {
+      thumbData = renderTextStatusThumbData(item.text || "", item.bg || "emerald");
+    }
+    return {
+      id: item.id,
+      userId: curList.user.id,
+      authorName: curList.user.nickname || "Status",
+      kind: item.kind,
+      text: String(item.text || "").slice(0, 180),
+      bg: item.bg || "emerald",
+      thumbData,
+    };
+  }
+
+  function openStatusById(statusId, userId) {
+    if (!statusId) return false;
+    const myIdx = (statusState.myStatuses || []).findIndex((s) => s.id === statusId);
+    if (myIdx >= 0 && me) {
+      openStatusViewer([{ user: me, statuses: statusState.myStatuses.slice(), isMine: true }], 0, myIdx);
+      return true;
+    }
+    const groups = statusState.groups || [];
+    const gIdx = groups.findIndex((g) => g.user.id === userId || g.statuses.some((s) => s.id === statusId));
+    if (gIdx >= 0) {
+      const sIdx = groups[gIdx].statuses.findIndex((s) => s.id === statusId);
+      if (sIdx >= 0) {
+        const lists = groups.map((g) => ({ user: g.user, statuses: g.statuses.slice(), isMine: false }));
+        openStatusViewer(lists, gIdx, sIdx);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  $("sv-reply")?.addEventListener("click", async () => {
     if (!statusViewer) return;
-    const uid = statusViewer.lists[statusViewer.listIdx]?.user?.id;
+    const curList = statusViewer.lists[statusViewer.listIdx];
+    const item = curList?.statuses?.[statusViewer.itemIdx];
+    const uid = curList?.user?.id;
+    const snap = captureStatusReplySnapshot(curList, item);
     closeStatusViewer();
     if (uid) {
       setNavTab("chat");
-      startDMWith(uid);
+      await startDMWith(uid);
+      if (snap) startStatusReply(snap);
     }
   });
   document.addEventListener("keydown", (e) => {
@@ -2869,6 +2987,44 @@
         }
 
         const p = m.payload || { kind: m.kind, text: "" };
+        // Status reply preview card (E2EE snapshot with thumbnail)
+        if (p.statusReply && (p.statusReply.id || p.statusReply.text || p.statusReply.thumbData)) {
+          const sr = p.statusReply;
+          const author = sr.authorName || lookupPerson(conv, sr.userId)?.nickname || I18N.t("navStatus");
+          const snippet = sr.text || (sr.kind === "video" ? "🎬 " + I18N.t("video") : "📷 " + I18N.t("photo"));
+          const card = document.createElement("button");
+          card.type = "button";
+          card.className = "msg-status-reply";
+          let thumbHtml = "";
+          if (sr.thumbData && /^data:image\//i.test(sr.thumbData)) {
+            thumbHtml = `<div class="msr-thumb"><img src="${sr.thumbData}" alt="" />${sr.kind === "video" ? '<span class="msr-play">▶</span>' : ""}</div>`;
+          } else if (sr.kind === "video") {
+            thumbHtml = `<div class="msr-thumb bg-midnight">🎬</div>`;
+          } else if (sr.kind === "image") {
+            thumbHtml = `<div class="msr-thumb bg-midnight">🖼️</div>`;
+          } else {
+            const bgCls = /^bg-[a-z]+$/.test("bg-" + (sr.bg || "emerald")) ? "bg-" + (sr.bg || "emerald") : "bg-emerald";
+            thumbHtml = `<div class="msr-thumb ${bgCls}">Aa</div>`;
+          }
+          card.innerHTML = `
+            <div class="msr-body">
+              <span class="msr-kicker">◎ ${escapeHtml(I18N.t("statusReplyLabel").replace("{name}", author))}</span>
+              <span class="msr-text">${escapeHtml(snippet)}</span>
+            </div>
+            ${thumbHtml}
+          `;
+          card.addEventListener("click", () => {
+            if (!openStatusById(sr.id, sr.userId)) {
+              if (sr.thumbData && /^data:image\//i.test(sr.thumbData)) {
+                openLightbox(sr.thumbData, "status-preview.jpg");
+              } else {
+                showToast(I18N.t("statusExpiredNote"));
+              }
+            }
+          });
+          bubble.appendChild(card);
+        }
+
         // Reply quote
         const replyId = p.replyTo || m.replyTo;
         if (replyId) {
@@ -3225,6 +3381,9 @@
   async function sendEncryptedPayload(payload, mediaBlob = null) {
     const conv = activeConv();
     if (!conv) return;
+    if (replyToStatus && !payload.statusReply) {
+      payload.statusReply = replyToStatus;
+    }
     const key = await getConversationKey(conv);
     if (!key) {
       showToast("Waiting for E2EE encryption key.");
@@ -3454,6 +3613,7 @@
       text,
       replyTo: replyToMsg ? replyToMsg.id : "",
     };
+    if (replyToStatus) payload.statusReply = replyToStatus;
     if (attachedPreview) payload.linkPreview = attachedPreview;
     clearComposerContext();
     try {
@@ -3568,10 +3728,45 @@
   }
 
   // --- Reply / Edit Context Bar ---
+  function setComposerCtxThumb(snap) {
+    const el = $("ctx-thumb");
+    if (!el) return;
+    if (!snap) {
+      el.hidden = true;
+      el.innerHTML = "";
+      return;
+    }
+    el.hidden = false;
+    if (snap.thumbData && /^data:image\//i.test(snap.thumbData)) {
+      el.innerHTML = `<img src="${snap.thumbData}" alt="" />${snap.kind === "video" ? '<span class="msr-play">▶</span>' : ""}`;
+    } else if (snap.kind === "video") {
+      el.innerHTML = "🎬";
+    } else if (snap.kind === "image") {
+      el.innerHTML = "🖼️";
+    } else {
+      const bgCls = /^bg-[a-z]+$/.test("bg-" + (snap.bg || "emerald")) ? "bg-" + (snap.bg || "emerald") : "bg-emerald";
+      el.innerHTML = `<span class="${bgCls}" style="width:100%;height:100%;display:grid;place-items:center;">Aa</span>`;
+    }
+  }
+
+  function startStatusReply(snap) {
+    editingMsg = null;
+    replyToMsg = null;
+    replyToStatus = snap;
+    const name = snap.authorName || I18N.t("navStatus");
+    $("ctx-title").textContent = I18N.t("statusReplyingTo").replace("{name}", name);
+    $("ctx-preview").textContent = snap.text || (snap.kind === "video" ? "🎬 " + I18N.t("video") : "📷 " + I18N.t("photo"));
+    setComposerCtxThumb(snap);
+    $("composer-context").hidden = false;
+    $("msg-input").focus();
+  }
+
   function startReply(msg) {
     const conv = activeConv();
     editingMsg = null;
+    replyToStatus = null;
     replyToMsg = msg;
+    setComposerCtxThumb(null);
     const author = msg.senderId === me.id ? me.nickname : lookupPerson(conv, msg.senderId).nickname;
     $("ctx-title").textContent = `${I18N.t("replyingTo")} ${author}`;
     $("ctx-preview").textContent = previewText(msg);
@@ -3581,7 +3776,9 @@
 
   function startEdit(msg) {
     replyToMsg = null;
+    replyToStatus = null;
     editingMsg = msg;
+    setComposerCtxThumb(null);
     $("ctx-title").textContent = I18N.t("editingMsg");
     $("ctx-preview").textContent = msg.payload?.text || "";
     $("composer-context").hidden = false;
@@ -3593,7 +3790,9 @@
 
   function clearComposerContext() {
     replyToMsg = null;
+    replyToStatus = null;
     editingMsg = null;
+    setComposerCtxThumb(null);
     $("composer-context").hidden = true;
     clearDraftLinkPreview();
   }

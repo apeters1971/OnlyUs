@@ -1165,6 +1165,114 @@ button, input, textarea, select {
   text-overflow: ellipsis;
 }
 
+/* Status Reply Preview Card inside Chat Bubble & Composer */
+.msg-status-reply {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 210px;
+  text-align: left;
+  border: 0;
+  border-left: 3px solid rgba(255, 255, 255, 0.65);
+  background: rgba(0, 0, 0, 0.2);
+  color: inherit;
+  padding: 6px 8px 6px 10px;
+  border-radius: 10px;
+  margin-bottom: 7px;
+  cursor: pointer;
+  transition: background 0.14s;
+}
+.msg-status-reply:hover {
+  background: rgba(0, 0, 0, 0.3);
+}
+.msg-row.in .msg-status-reply {
+  border-left-color: var(--accent);
+  background: var(--bg-input);
+}
+.msg-row.in .msg-status-reply:hover {
+  background: var(--bg-hover);
+}
+.msr-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.msr-kicker {
+  font-size: 0.72rem;
+  font-weight: 700;
+  opacity: 0.92;
+  color: #6ee7b7;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.msg-row.in .msr-kicker {
+  color: var(--accent);
+}
+.msr-text {
+  font-size: 0.79rem;
+  opacity: 0.84;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.3;
+}
+.msr-thumb {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+.msr-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.msr-play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.32);
+  color: #fff;
+  font-size: 0.86rem;
+}
+.ctx-thumb {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+.ctx-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
 .msg-text { white-space: pre-wrap; }
 .msg-text a { color: #7dd3fc; text-decoration: underline; }
 .msg-row.out .msg-text a { color: #d1fae5; }
