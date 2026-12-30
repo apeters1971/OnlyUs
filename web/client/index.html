@@ -117,6 +117,7 @@
         <button type="button" class="nav-rail-btn" data-nav-tab="call" role="tab" aria-selected="false" data-i18n-title="navCall" title="Call">
           <span class="nav-rail-ico">
             <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72 12.84 12.84 0 00.7 2.81 2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45 12.84 12.84 0 002.81.7A2 2 0 0122 16.92z"/></svg>
+            <span id="rail-call-dot" class="rail-dot live" hidden></span>
           </span>
           <span class="nav-rail-label" data-i18n="navCall">Call</span>
         </button>
@@ -124,8 +125,17 @@
         <button type="button" class="nav-rail-btn" data-nav-tab="video" role="tab" aria-selected="false" data-i18n-title="navVideo" title="Video">
           <span class="nav-rail-ico">
             <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2.5" ry="2.5"/></svg>
+            <span id="rail-video-dot" class="rail-dot live" hidden></span>
           </span>
           <span class="nav-rail-label" data-i18n="navVideo">Video</span>
+        </button>
+
+        <button type="button" class="nav-rail-btn" data-nav-tab="streams" role="tab" aria-selected="false" data-i18n-title="navStreams" title="Streams">
+          <span class="nav-rail-ico">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><path d="M16.24 7.76a6 6 0 010 8.48"/><path d="M7.76 16.24a6 6 0 010-8.48"/><path d="M19.07 4.93a10 10 0 010 14.14"/><path d="M4.93 19.07a10 10 0 010-14.14"/></svg>
+            <span id="rail-streams-dot" class="rail-dot live red" hidden></span>
+          </span>
+          <span class="nav-rail-label" data-i18n="navStreams">Streams</span>
         </button>
 
         <button type="button" class="nav-rail-btn" data-nav-tab="status" role="tab" aria-selected="false" data-i18n-title="navStatus" title="Status">
@@ -134,6 +144,20 @@
             <span id="rail-status-dot" class="rail-dot" hidden></span>
           </span>
           <span class="nav-rail-label" data-i18n="navStatus">Status</span>
+        </button>
+
+        <button type="button" class="nav-rail-btn" data-nav-tab="search" role="tab" aria-selected="false" data-i18n-title="navSearch" title="Search">
+          <span class="nav-rail-ico">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </span>
+          <span class="nav-rail-label" data-i18n="navSearch">Search</span>
+        </button>
+
+        <button type="button" class="nav-rail-btn" data-nav-tab="social" role="tab" aria-selected="false" data-i18n-title="navSocial" title="Social">
+          <span class="nav-rail-ico">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19"/><path d="M12 2.5a14.5 14.5 0 014 9.5 14.5 14.5 0 01-4 9.5 14.5 14.5 0 01-4-9.5 14.5 14.5 0 014-9.5z"/></svg>
+          </span>
+          <span class="nav-rail-label" data-i18n="navSocial">Social</span>
         </button>
 
         <button type="button" class="nav-rail-btn" data-nav-tab="email" role="tab" aria-selected="false" data-i18n-title="navEmail" title="Email">
@@ -204,6 +228,45 @@
         <div id="chat-list" class="list-pane"></div>
       </div>
 
+      <div id="sidebar-calls-view" class="sidebar-calls-view" hidden>
+        <div class="calls-pane-head">
+          <h3 id="calls-pane-title">Audio Calls</h3>
+          <span class="calls-mode-hint" data-i18n="callsRouteHint">⚡ 1:1 P2P · 🔀 Group Controller</span>
+        </div>
+        <div id="calls-list-scroll" class="list-pane calls-list-scroll">
+          <div id="calls-active-wrap" class="calls-section" hidden>
+            <div class="calls-section-label" data-i18n="callsActiveGroup">Live Group Calls</div>
+            <div id="calls-active-list"></div>
+          </div>
+          <div class="calls-section">
+            <div class="calls-section-label" data-i18n="callsQuickStart">Start a Call</div>
+            <div id="calls-quick-list"></div>
+          </div>
+          <div class="calls-section">
+            <div class="calls-section-label" data-i18n="callsRecent">Recent Calls</div>
+            <div id="calls-history-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="sidebar-streams-view" class="sidebar-streams-view" hidden>
+        <div class="streams-pane-head">
+          <h3 data-i18n="navStreams">Streams</h3>
+          <button type="button" id="btn-new-stream" class="btn primary xs-btn" data-i18n="streamNew">+ New Stream</button>
+        </div>
+        <div id="streams-list-scroll" class="list-pane streams-list-scroll">
+          <div id="streams-live-wrap" class="calls-section" hidden>
+            <div class="calls-section-label streams-live-label" data-i18n="streamLiveNow">🔴 Live Now</div>
+            <div id="streams-live-list"></div>
+          </div>
+          <div id="streams-planned-wrap" class="calls-section" hidden>
+            <div class="calls-section-label" data-i18n="streamPlanned">📅 Planned Streams</div>
+            <div id="streams-planned-list"></div>
+          </div>
+          <div id="streams-empty" class="calls-empty" data-i18n="streamEmpty">No live or planned streams yet. Click + New Stream to go live now or schedule one.</div>
+        </div>
+      </div>
+
       <div id="sidebar-status-view" class="sidebar-status-view" hidden>
         <div class="status-pane-head">
           <h3 data-i18n="navStatus">Status</h3>
@@ -224,6 +287,27 @@
         <div id="status-list" class="list-pane status-list"></div>
       </div>
 
+      <div id="sidebar-search-view" class="sidebar-search-view" hidden>
+        <div class="search-pane-head">
+          <h3 data-i18n="searchTitle">Private Search</h3>
+          <span class="search-provider-pill">Startpage</span>
+        </div>
+        <form id="sp-side-form" class="sp-side-form">
+          <div class="sp-input-row">
+            <input id="sp-side-input" type="search" data-i18n-placeholder="searchWebPlaceholder" placeholder="Search the web privately…" autocomplete="off" />
+            <button type="submit" class="btn primary xs-btn" data-i18n="searchGo">Go</button>
+          </div>
+        </form>
+        <div id="sp-history-section" class="calls-section" hidden>
+          <div class="sp-history-head">
+            <span class="calls-section-label" data-i18n="searchRecent">Recent Searches</span>
+            <button type="button" id="btn-sp-clear-history" class="btn ghost xs-btn" data-i18n="searchClear">Clear</button>
+          </div>
+          <div id="sp-history-list" class="list-pane sp-history-list"></div>
+        </div>
+        <div class="calls-empty" data-i18n="searchPrivacyHint">Queries are sent to Startpage and rendered inside OnlyUs. Recent history stays strictly on this device.</div>
+      </div>
+
       <div id="sidebar-coming-soon" class="sidebar-coming-soon" hidden>
         <div id="nav-cs-icon" class="nav-cs-orb"></div>
         <h3 id="nav-cs-title"></h3>
@@ -241,6 +325,40 @@
 
     <!-- CHAT MAIN PANE -->
     <main id="chat-pane" class="chat-pane">
+      <!-- Embedded Startpage Private Search Pane -->
+      <div id="search-pane" class="search-pane" hidden>
+        <header class="search-stage-header">
+          <button type="button" id="btn-search-back" class="icon-btn mobile-only" aria-label="Back">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <form id="sp-main-form" class="sp-main-form">
+            <svg class="sp-main-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="sp-main-input" type="search" data-i18n-placeholder="searchWebPlaceholder" placeholder="Search the web privately…" autocomplete="off" />
+            <button type="submit" class="btn primary xs-btn" data-i18n="navSearch">Search</button>
+          </form>
+          <a id="sp-open-external" class="btn ghost xs-btn" href="https://www.startpage.com/" target="_blank" rel="noopener noreferrer" hidden data-i18n="searchOpenExt">Startpage ↗</a>
+        </header>
+
+        <div id="search-empty" class="search-empty-stage">
+          <div class="search-empty-orb">
+            <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </div>
+          <h2 data-i18n="searchStageTitle">Private Web Search</h2>
+          <p class="muted" data-i18n="searchStageSub">Search via Startpage without leaving OnlyUs. Results render directly inside the app.</p>
+          <form id="sp-hero-form" class="sp-hero-form">
+            <input id="sp-hero-input" type="search" data-i18n-placeholder="searchWebPlaceholder" placeholder="Search the web privately…" autocomplete="off" />
+            <button type="submit" class="btn primary" data-i18n="navSearch">Search</button>
+          </form>
+        </div>
+
+        <div id="search-loading" class="search-loading" hidden>
+          <div class="search-spinner"></div>
+          <span id="search-loading-label" class="muted" data-i18n="searchLoading">Searching Startpage…</span>
+        </div>
+
+        <iframe id="search-results-frame" class="search-results-frame" title="Startpage Search Results" sandbox="allow-popups allow-popups-to-escape-sandbox allow-forms" hidden></iframe>
+      </div>
+
       <!-- Empty State -->
       <div id="empty-state" class="empty-state">
         <div class="empty-orb">
@@ -304,6 +422,18 @@
         <div id="p2p-only-banner" class="p2p-only-banner" hidden>
           <span class="p2p-only-shield">🛡️</span>
           <span id="p2p-only-banner-text"></span>
+        </div>
+
+        <!-- Live Controller-Routed Group Call Banner -->
+        <div id="group-call-banner" class="group-call-banner" hidden>
+          <div class="gcb-left">
+            <span class="gcb-pulse"></span>
+            <div>
+              <strong id="gcb-title">Group call live</strong>
+              <span id="gcb-sub" class="muted">Controller-routed · Group E2EE</span>
+            </div>
+          </div>
+          <button type="button" id="btn-join-group-call" class="btn primary xs-btn" data-i18n="callJoin">Join</button>
         </div>
 
         <!-- Drag & Drop Overlay -->
@@ -407,6 +537,22 @@
             <span id="rec-timer" class="rec-timer">0:00</span>
             <canvas id="rec-wave" class="rec-wave" width="180" height="32"></canvas>
             <span id="rec-live-transcript" class="rec-transcript" hidden></span>
+            <div class="inline-policy-pick" title="Audio view limit & survival">
+              <select id="rec-max-views" class="mini-select" aria-label="Views">
+                <option value="0" data-i18n="policyViewsUnlimited">∞ Views</option>
+                <option value="1" data-i18n="policyViews1">1× View</option>
+                <option value="3" data-i18n="policyViews3">3× Views</option>
+              </select>
+              <select id="rec-ttl" class="mini-select" aria-label="Survival">
+                <option value="" data-i18n="policyTtlLifetime">∞ Lifetime</option>
+                <option value="1d" data-i18n="policyTtl1d">1 Day</option>
+                <option value="1w" data-i18n="policyTtl1w">1 Week</option>
+                <option value="1m" data-i18n="policyTtl1m">1 Month</option>
+                <option value="3m" data-i18n="policyTtl3m">3 Months</option>
+                <option value="6m" data-i18n="policyTtl6m">6 Months</option>
+                <option value="12m" data-i18n="policyTtl12m">12 Months</option>
+              </select>
+            </div>
             <button type="button" id="btn-rec-send" class="send-fab send-mode" aria-label="Send voice note">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
             </button>
@@ -541,6 +687,28 @@
       </div>
       <div class="cam-caption-wrap" id="cam-caption-wrap" hidden>
         <input id="cam-caption" type="text" placeholder="Add a caption (encrypted)…" />
+        <div class="cam-policy-row">
+          <label class="cam-policy-field">
+            <span data-i18n="policyViewsLabel">Views</span>
+            <select id="cam-max-views" class="mini-select">
+              <option value="0" data-i18n="policyViewsUnlimited">∞ Unlimited</option>
+              <option value="1" data-i18n="policyViews1">1× View</option>
+              <option value="3" data-i18n="policyViews3">3× Views</option>
+            </select>
+          </label>
+          <label class="cam-policy-field">
+            <span data-i18n="policyTtlLabel">Survival</span>
+            <select id="cam-ttl" class="mini-select">
+              <option value="" data-i18n="policyTtlLifetime">∞ Lifetime</option>
+              <option value="1d" data-i18n="policyTtl1d">1 Day</option>
+              <option value="1w" data-i18n="policyTtl1w">1 Week</option>
+              <option value="1m" data-i18n="policyTtl1m">1 Month</option>
+              <option value="3m" data-i18n="policyTtl3m">3 Months</option>
+              <option value="6m" data-i18n="policyTtl6m">6 Months</option>
+              <option value="12m" data-i18n="policyTtl12m">12 Months</option>
+            </select>
+          </label>
+        </div>
       </div>
       <div class="cam-controls">
         <button type="button" id="cam-flip" class="btn ghost" data-i18n="flipCamera">Flip</button>
@@ -639,24 +807,186 @@
   <!-- ACTIVE CALL OVERLAY -->
   <div id="call-overlay" class="call-overlay" hidden>
     <div class="call-top-bar">
-      <div>
-        <strong id="call-peer-name">Call</strong>
+      <div class="call-top-meta">
+        <div class="call-title-row">
+          <strong id="call-peer-name">Call</strong>
+          <span id="call-transport-pill" class="call-transport-pill p2p">⚡ Direct P2P · E2EE</span>
+        </div>
         <span id="call-status" class="muted">Connecting…</span>
       </div>
       <span id="call-timer" class="call-timer">00:00</span>
     </div>
     <div class="call-media-stage">
-      <video id="call-remote" autoplay playsinline></video>
-      <div id="call-audio-stage" class="call-audio-stage" hidden>
-        <div id="call-peer-avatar" class="avatar xl ring-pulse"></div>
+      <div id="call-1to1-stage" class="call-1to1-stage">
+        <video id="call-remote" autoplay playsinline></video>
+        <div id="call-audio-stage" class="call-audio-stage" hidden>
+          <div id="call-peer-avatar" class="avatar xl ring-pulse"></div>
+        </div>
+        <video id="call-local" class="call-local-pip" autoplay playsinline muted></video>
       </div>
-      <video id="call-local" class="call-local-pip" autoplay playsinline muted></video>
+      <div id="call-group-grid" class="call-group-grid" hidden></div>
     </div>
     <div class="call-controls">
       <button type="button" id="btn-call-mute" class="call-btn" title="Mute">🎙️</button>
       <button type="button" id="btn-call-cam" class="call-btn" title="Camera">📹</button>
       <button type="button" id="btn-call-screen" class="call-btn" title="Share screen">🖥️</button>
       <button type="button" id="btn-call-hangup" class="call-btn hangup" title="End call">📞</button>
+    </div>
+  </div>
+
+  <!-- MODAL: ATTACHMENT VIEW LIMIT & SURVIVAL LIFETIME -->
+  <dialog id="attach-policy-dialog" class="modal">
+    <form id="attach-policy-form" class="modal-card attach-policy-card">
+      <div class="modal-head">
+        <h3 data-i18n="policyModalTitle">Send Attachment</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+      <div id="att-preview" class="att-preview"></div>
+      <div id="att-file-meta" class="att-file-meta muted"></div>
+
+      <label for="att-caption" data-i18n="policyCaption">Caption (optional)</label>
+      <input id="att-caption" type="text" placeholder="Add an encrypted caption…" autocomplete="off" />
+
+      <div class="policy-group">
+        <span class="policy-group-label" data-i18n="policyViewsLabel">Allowed Views</span>
+        <div id="att-views-pills" class="policy-pills" role="radiogroup">
+          <button type="button" class="policy-pill active" data-views="0" data-i18n="policyViewsUnlimited">∞ Unlimited</button>
+          <button type="button" class="policy-pill" data-views="1" data-i18n="policyViews1">1× View</button>
+          <button type="button" class="policy-pill" data-views="3" data-i18n="policyViews3">3× Views</button>
+        </div>
+      </div>
+
+      <div class="policy-group">
+        <span class="policy-group-label" data-i18n="policyTtlLabel">Attachment Survival</span>
+        <div id="att-ttl-pills" class="policy-pills" role="radiogroup">
+          <button type="button" class="policy-pill active" data-ttl="" data-i18n="policyTtlLifetime">∞ Lifetime</button>
+          <button type="button" class="policy-pill" data-ttl="1d" data-i18n="policyTtl1d">1 Day</button>
+          <button type="button" class="policy-pill" data-ttl="1w" data-i18n="policyTtl1w">1 Week</button>
+          <button type="button" class="policy-pill" data-ttl="1m" data-i18n="policyTtl1m">1 Month</button>
+          <button type="button" class="policy-pill" data-ttl="3m" data-i18n="policyTtl3m">3 Months</button>
+          <button type="button" class="policy-pill" data-ttl="6m" data-i18n="policyTtl6m">6 Months</button>
+          <button type="button" class="policy-pill" data-ttl="12m" data-i18n="policyTtl12m">12 Months</button>
+        </div>
+      </div>
+
+      <p class="muted small" data-i18n="policyDestroyHint">Once views run out or the survival period ends, the attachment is permanently destroyed from the database and replaced with a Gone icon.</p>
+
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
+        <button type="submit" id="att-send-btn" class="btn primary" data-i18n="policySendBtn">Send Encrypted</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: PROTECTED EPHEMERAL ATTACHMENT VIEWER (1-view / 3-view) -->
+  <dialog id="ephem-viewer-dialog" class="modal lightbox-modal">
+    <div class="ephem-viewer-card">
+      <div class="ephem-viewer-head">
+        <span id="ephem-viewer-pill" class="ephem-pill">👁️ 1 view left</span>
+        <strong id="ephem-viewer-title">Attachment</strong>
+        <button type="button" id="ephem-viewer-close" class="icon-btn xs">✕</button>
+      </div>
+      <div id="ephem-viewer-body" class="ephem-viewer-body"></div>
+      <div id="ephem-viewer-caption" class="ephem-viewer-caption" hidden></div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: CREATE LIVE OR PLANNED STREAM -->
+  <dialog id="stream-create-dialog" class="modal">
+    <form id="stream-create-form" class="modal-card">
+      <div class="modal-head">
+        <h3 data-i18n="streamCreateTitle">Create Stream</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+
+      <label for="stream-title-input" data-i18n="streamTitleLabel">Stream Title</label>
+      <input id="stream-title-input" type="text" required maxlength="120" placeholder="e.g. Live Q&A, Music Session, Release Demo…" autocomplete="off" />
+
+      <label for="stream-desc-input" data-i18n="streamDescLabel">Description (optional)</label>
+      <textarea id="stream-desc-input" rows="2" maxlength="500" placeholder="What is this stream about?"></textarea>
+
+      <div class="policy-group">
+        <span class="policy-group-label" data-i18n="streamKindLabel">Broadcast Format</span>
+        <div id="stream-kind-pills" class="policy-pills">
+          <button type="button" class="policy-pill active" data-stream-kind="video" data-i18n="streamKindVideo">📹 Video + Audio</button>
+          <button type="button" class="policy-pill" data-stream-kind="audio" data-i18n="streamKindAudio">🎙️ Audio Only</button>
+        </div>
+      </div>
+
+      <div class="policy-group">
+        <span class="policy-group-label" data-i18n="streamModeLabel">When to Start</span>
+        <div id="stream-mode-pills" class="policy-pills">
+          <button type="button" class="policy-pill active" data-stream-mode="live" data-i18n="streamModeLive">🔴 Go Live Now</button>
+          <button type="button" class="policy-pill" data-stream-mode="planned" data-i18n="streamModePlanned">📅 Plan Date & Time</button>
+        </div>
+      </div>
+
+      <div id="stream-sched-wrap" hidden>
+        <label for="stream-sched-input" data-i18n="streamSchedLabel">Planned Date & Time</label>
+        <input id="stream-sched-input" type="datetime-local" />
+        <p class="muted small" data-i18n="streamSchedHint">Others will see this under Planned Streams. Push "Go Live" whenever you are ready to broadcast.</p>
+      </div>
+
+      <p id="stream-create-error" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
+        <button type="submit" id="stream-create-submit" class="btn primary" data-i18n="streamStartNowBtn">Go Live Now</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ACTIVE LIVE STREAM OVERLAY (HOST STUDIO & VIEWER STAGE) -->
+  <div id="stream-overlay" class="stream-overlay" hidden>
+    <div class="stream-top-bar">
+      <div class="stream-top-left">
+        <span id="stream-live-pill" class="stream-live-pill live">🔴 LIVE</span>
+        <div class="stream-top-titles">
+          <strong id="stream-stage-title">Live Stream</strong>
+          <span id="stream-stage-host" class="muted">Host</span>
+        </div>
+      </div>
+      <div class="stream-top-right">
+        <span id="stream-viewer-badge" class="stream-viewer-badge">👁️ 0</span>
+        <span id="stream-timer" class="call-timer">00:00</span>
+      </div>
+    </div>
+
+    <div class="stream-main-layout">
+      <div class="stream-stage-area">
+        <video id="stream-host-video" class="stream-stage-media" autoplay playsinline muted hidden></video>
+        <img id="stream-viewer-img" class="stream-stage-media" alt="Live stream" hidden />
+        <div id="stream-placeholder" class="stream-placeholder">
+          <div id="stream-host-avatar" class="avatar xl ring-pulse"></div>
+          <strong id="stream-placeholder-title">Waiting for stream…</strong>
+          <span id="stream-placeholder-sub" class="muted"></span>
+          <button type="button" id="btn-stream-stage-golive" class="btn primary" hidden data-i18n="streamGoLiveBtn">🔴 Go Live</button>
+        </div>
+        <div id="stream-react-float" class="stream-react-float" aria-hidden="true"></div>
+      </div>
+
+      <aside class="stream-chat-panel">
+        <div class="stream-chat-head" data-i18n="streamLiveChat">Live Chat</div>
+        <div id="stream-chat-list" class="stream-chat-list"></div>
+        <div class="stream-react-bar">
+          <button type="button" class="stream-react-btn" data-stream-emoji="👏">👏</button>
+          <button type="button" class="stream-react-btn" data-stream-emoji="❤️">❤️</button>
+          <button type="button" class="stream-react-btn" data-stream-emoji="🔥">🔥</button>
+          <button type="button" class="stream-react-btn" data-stream-emoji="🎉">🎉</button>
+        </div>
+        <form id="stream-chat-form" class="stream-chat-form">
+          <input id="stream-chat-input" type="text" maxlength="300" data-i18n-placeholder="streamChatPlaceholder" placeholder="Say something…" autocomplete="off" />
+          <button type="submit" class="btn primary xs-btn">→</button>
+        </form>
+      </aside>
+    </div>
+
+    <div class="stream-controls">
+      <button type="button" id="btn-stream-mute" class="call-btn" title="Mute mic" hidden>🎙️</button>
+      <button type="button" id="btn-stream-cam" class="call-btn" title="Toggle camera" hidden>📹</button>
+      <button type="button" id="btn-stream-screen" class="call-btn" title="Share screen" hidden>🖥️</button>
+      <button type="button" id="btn-stream-go-live" class="btn primary stream-golive-ctl" hidden data-i18n="streamGoLiveBtn">🔴 Go Live</button>
+      <button type="button" id="btn-stream-viewer-mute" class="call-btn" title="Mute audio" hidden>🔊</button>
+      <button type="button" id="btn-stream-end" class="btn danger stream-end-ctl" data-i18n="streamEndBtn">End Stream</button>
     </div>
   </div>
 
@@ -861,6 +1191,8 @@
   <script src="/static/db.js"></script>
   <script src="/static/crypto.js"></script>
   <script src="/static/p2p.js"></script>
+  <script src="/static/groupcall.js"></script>
+  <script src="/static/streams.js"></script>
   <script src="/static/ai.js"></script>
   <script src="/static/app.js"></script>
 </body>

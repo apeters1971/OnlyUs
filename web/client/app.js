@@ -76,8 +76,24 @@
   let voiceRec = null;
   // Camera capture state
   let camState = null;
-  // WebRTC call state
+  // WebRTC 1:1 P2P & Controller-routed Group Call state
   let callState = null;
+  let callLogs = [];
+  let activeGroupCalls = new Map(); // convId -> GroupCallRoomState
+  let ringToneTimer = null;
+  let ringAudioCtx = null;
+  // Live & Planned Streams state
+  let streamsList = [];
+  let streamState = null;
+  let localSweepTimer = null;
+  // Private Startpage Search state
+  let lastSearchQuery = "";
+  let searchHistory = [];
+  const SEARCH_HIST_KEY = "onlyus_startpage_history_v1";
+  // Attachment policy picker & ephemeral viewer state
+  let pendingAttachFile = null;
+  let pendingAttachPreviewUrl = "";
+  let ephemViewerState = null;
 
   // --- Helpers ---
   const $ = (id) => document.getElementById(id);
@@ -464,6 +480,7 @@
   async function decryptEnvelope(msg, convOrPubJwk) {
     if (!msg) return null;
     if (msg.deleted) return { kind: msg.kind || "text", text: "" };
+    if (msg.mediaGone) return { kind: msg.kind || "file", text: "", gone: true };
     if (!msg.e2ee) return { kind: msg.kind || "text", text: msg.ciphertext || "" };
     const cached = decryptedCache.get(`${msg.id}|${msg.iv}|${msg.ciphertext?.slice(0, 16)}`);
     if (cached) return cached;
@@ -486,15 +503,90 @@
     }
   }
 
-  async function resolveMediaUrl(msg, convOrPubJwk) {
-    if (!msg.mediaId) return "";
-    if (mediaUrlCache.has(msg.mediaId)) return mediaUrlCache.get(msg.mediaId);
+  function computeMediaExpiresIso(ttl, fromDate = new Date()) {
+    const d = new Date(fromDate.getTime());
+    switch (String(ttl || "").toLowerCase()) {
+      case "1d": d.setTime(d.getTime() + 24 * 3600 * 1000); return d.toISOString();
+      case "1w": d.setTime(d.getTime() + 7 * 24 * 3600 * 1000); return d.toISOString();
+      case "1m": d.setMonth(d.getMonth() + 1); return d.toISOString();
+      case "3m": d.setMonth(d.getMonth() + 3); return d.toISOString();
+      case "6m": d.setMonth(d.getMonth() + 6); return d.toISOString();
+      case "12m": d.setFullYear(d.getFullYear() + 1); return d.toISOString();
+      default: return "";
+    }
+  }
+
+  function effectiveMediaPolicy(msg) {
+    const pol = msg?.payload?.mediaPolicy || {};
+    const maxViews = Number(msg?.mediaMaxViews || pol.maxViews || 0);
+    const viewsUsed = Number(msg?.mediaViewsUsed || 0);
+    const ttl = msg?.mediaTtl || pol.ttl || "";
+    const expiresAt = msg?.mediaExpiresAt || pol.expiresAt || "";
+    return { maxViews, viewsUsed, ttl, expiresAt };
+  }
+
+  function isMessageMediaExpired(msg) {
+    if (!msg || msg.mediaGone) return false;
+    const { expiresAt } = effectiveMediaPolicy(msg);
+    if (!expiresAt) return false;
+    const t = new Date(expiresAt).getTime();
+    return Number.isFinite(t) && t > 0 && t <= Date.now();
+  }
+
+  async function destroyMessageAttachmentLocally(msg) {
+    if (!msg || msg.mediaGone) return false;
+    const oldMediaId = msg.mediaId;
+    if (oldMediaId) {
+      const cachedUrl = mediaUrlCache.get(oldMediaId);
+      if (cachedUrl) {
+        try { URL.revokeObjectURL(cachedUrl); } catch {}
+        mediaUrlCache.delete(oldMediaId);
+      }
+      pendingP2PMedia.delete(oldMediaId);
+      await DB.deleteMedia(oldMediaId).catch(() => {});
+    }
+    msg.mediaGone = true;
+    msg.mediaId = "";
+    msg.mediaIv = "";
+    msg.mediaMime = "";
+    msg.mediaSize = 0;
+    msg.iv = "";
+    msg.ciphertext = "";
+    msg.payload = { kind: msg.kind || "file", text: "", gone: true };
+    if (msg.transport === "p2p") {
+      await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
+    }
+    return true;
+  }
+
+  async function purgeExpiredLocalAttachments() {
+    let anyChanged = false;
+    for (const [convId, list] of messagesByConv.entries()) {
+      let convChanged = false;
+      for (const m of list) {
+        if (!m.deleted && !m.mediaGone && isMessageMediaExpired(m)) {
+          await destroyMessageAttachmentLocally(m);
+          convChanged = true;
+          anyChanged = true;
+        }
+      }
+      if (convChanged && activeConvId === convId) {
+        renderMessages(false);
+      }
+    }
+    if (anyChanged) renderSidebar();
+  }
+
+  async function resolveMediaUrl(msg, convOrPubJwk, opts = {}) {
+    if (!msg.mediaId || msg.mediaGone || isMessageMediaExpired(msg)) return "";
+    const skipPersist = !!opts.ephemeral;
+    if (!skipPersist && mediaUrlCache.has(msg.mediaId)) return mediaUrlCache.get(msg.mediaId);
 
     // 1. Check local IndexedDB decrypted media cache
     const cached = await DB.getMedia(msg.mediaId).catch(() => null);
     if (cached?.blob) {
       const url = URL.createObjectURL(cached.blob);
-      mediaUrlCache.set(msg.mediaId, url);
+      if (!skipPersist) mediaUrlCache.set(msg.mediaId, url);
       return url;
     }
 
@@ -524,9 +616,11 @@
       const plainBuf = await CRYPTO.decryptMedia(key, msg.conversationId, msg.mediaIv, encBytes);
       const mime = msg.payload?.mime || msg.mediaMime || "application/octet-stream";
       const blob = new Blob([plainBuf], { type: mime });
-      await DB.saveMedia(msg.mediaId, blob, mime).catch(() => {});
+      if (!skipPersist) {
+        await DB.saveMedia(msg.mediaId, blob, mime).catch(() => {});
+      }
       const url = URL.createObjectURL(blob);
-      mediaUrlCache.set(msg.mediaId, url);
+      if (!skipPersist) mediaUrlCache.set(msg.mediaId, url);
       return url;
     } catch {
       return "";
@@ -779,8 +873,12 @@
     paintMe();
     renderSidebar();
     refreshStatuses();
+    refreshCalls();
+    refreshStreams();
     initP2P();
     connectWS();
+    clearInterval(localSweepTimer);
+    localSweepTimer = setInterval(purgeExpiredLocalAttachments, 30000);
 
     // Auto-open the first conversation on desktop (usually Nova · Demo on first run!)
     if (!activeConvId && conversations.length > 0 && window.innerWidth > 820) {
@@ -1049,6 +1147,29 @@
     }
     if (type.startsWith("call")) {
       handleCallSignal(type, data);
+      return;
+    }
+    if (type === "groupCallState" && data?.conversationId) {
+      if (data.activeCount > 0) {
+        activeGroupCalls.set(data.conversationId, data);
+      } else {
+        activeGroupCalls.delete(data.conversationId);
+        // Refresh logs shortly after a group call finishes
+        setTimeout(() => { refreshCalls(); }, 400);
+      }
+      updateCallRailDots();
+      updateGroupCallBanner();
+      if (navTab === "call" || navTab === "video") renderCallsSidebar();
+      return;
+    }
+    if (type === "streamUpdated" && data?.id) {
+      upsertStreamItem(data);
+      return;
+    }
+    if (type === "streamRemoved" && data?.streamId) {
+      streamsList = streamsList.filter((s) => s.id !== data.streamId);
+      updateStreamRailDot();
+      if (navTab === "streams") renderStreamsSidebar();
       return;
     }
     switch (type) {
@@ -1417,6 +1538,11 @@
       target.ciphertext = "";
       target.mediaId = "";
       target.payload = { kind: target.kind, text: "" };
+    } else if (action === "mediaView") {
+      target.mediaViewsUsed = Math.max(Number(target.mediaViewsUsed || 0), Number(upd.mediaViewsUsed || 0));
+      if (upd.mediaGone) {
+        await destroyMessageAttachmentLocally(target);
+      }
     } else if (action === "react") {
       toggleLocalReaction(target, upd.emoji, false);
     }
@@ -1525,6 +1651,7 @@
   function previewText(msg) {
     if (!msg) return "";
     if (msg.deleted) return I18N.t("deletedMessage");
+    if (msg.mediaGone) return "🚫 " + I18N.t("policyGoneTitle");
     const p = msg.payload;
     if (!p) return "🔒 Encrypted message";
     if (p.kind === "voice") return "🎙️ " + (p.transcript ? p.transcript : I18N.t("voiceNote"));
@@ -1695,7 +1822,7 @@
     });
   });
 
-  // --- Vertical Navigation Rail (Chat | Call | Video | Status | Email) ---
+  // --- Vertical Navigation Rail (Chat | Call | Video | Streams | Status | Email) ---
   const NAV_TAB_META = {
     call: {
       titleKey: "navCall",
@@ -1707,10 +1834,25 @@
       descKey: "navVideoDesc",
       svg: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2.5" ry="2.5"/></svg>',
     },
+    streams: {
+      titleKey: "navStreams",
+      descKey: "navStreamsDesc",
+      svg: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><path d="M16.24 7.76a6 6 0 010 8.48"/><path d="M7.76 16.24a6 6 0 010-8.48"/><path d="M19.07 4.93a10 10 0 010 14.14"/><path d="M4.93 19.07a10 10 0 010-14.14"/></svg>',
+    },
     status: {
       titleKey: "navStatus",
       descKey: "navStatusDesc",
       svg: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" stroke-dasharray="15 4.5"/><circle cx="12" cy="12" r="3.2" fill="currentColor" stroke="none"/></svg>',
+    },
+    search: {
+      titleKey: "navSearch",
+      descKey: "navSearchDesc",
+      svg: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    },
+    social: {
+      titleKey: "navSocial",
+      descKey: "navSocialDesc",
+      svg: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19"/><path d="M12 2.5a14.5 14.5 0 014 9.5 14.5 14.5 0 01-4 9.5 14.5 14.5 0 01-4-9.5 14.5 14.5 0 014-9.5z"/></svg>',
     },
     email: {
       titleKey: "navEmail",
@@ -1726,26 +1868,55 @@
       b.setAttribute("aria-selected", String(on));
     });
     const chatView = $("sidebar-chat-view");
+    const callsView = $("sidebar-calls-view");
+    const streamsView = $("sidebar-streams-view");
     const statusView = $("sidebar-status-view");
+    const searchView = $("sidebar-search-view");
+    const searchPane = $("search-pane");
     const csView = $("sidebar-coming-soon");
     if (!chatView || !csView) return;
-    if (navTab === "chat") {
-      chatView.hidden = false;
-      if (statusView) statusView.hidden = true;
-      csView.hidden = true;
+    chatView.hidden = navTab !== "chat";
+    if (callsView) callsView.hidden = navTab !== "call" && navTab !== "video";
+    if (streamsView) streamsView.hidden = navTab !== "streams";
+    if (statusView) statusView.hidden = navTab !== "status";
+    if (searchView) searchView.hidden = navTab !== "search";
+    csView.hidden = (navTab === "chat" || navTab === "call" || navTab === "video" || navTab === "streams" || navTab === "status" || navTab === "search");
+
+    // Toggle main right pane between Startpage Search and Active Chat / Empty State
+    if (searchPane) {
+      const showSearchPane = navTab === "search";
+      searchPane.hidden = !showSearchPane;
+      if (showSearchPane) {
+        $("empty-state").hidden = true;
+        $("active-chat").hidden = true;
+      } else {
+        $("empty-state").hidden = !!activeConvId;
+        $("active-chat").hidden = !activeConvId;
+      }
+    }
+
+    if (navTab === "chat") return;
+    if ((navTab === "call" || navTab === "video") && callsView) {
+      renderCallsSidebar();
+      refreshCalls();
+      return;
+    }
+    if (navTab === "streams" && streamsView) {
+      renderStreamsSidebar();
+      refreshStreams();
+      return;
+    }
+    if (navTab === "search" && searchView) {
+      renderSearchHistory();
+      const targetInp = lastSearchQuery ? $("sp-main-input") : $("sp-hero-input");
+      setTimeout(() => { targetInp?.focus(); }, 40);
       return;
     }
     if (navTab === "status" && statusView) {
-      chatView.hidden = true;
-      statusView.hidden = false;
-      csView.hidden = true;
       renderStatusSidebar();
       refreshStatuses();
       return;
     }
-    chatView.hidden = true;
-    if (statusView) statusView.hidden = true;
-    csView.hidden = false;
     const meta = NAV_TAB_META[navTab];
     if (meta) {
       $("nav-cs-icon").innerHTML = meta.svg;
@@ -2516,12 +2687,19 @@
     $("peer-group-tag").hidden = !grp;
     $("peer-p2ponly-tag").hidden = !conv.p2pOnly;
     $("btn-group-info").hidden = !grp;
-    $("btn-call-audio").hidden = grp;
-    $("btn-call-video").hidden = grp;
+    $("btn-call-audio").hidden = false;
+    $("btn-call-video").hidden = false;
+    $("btn-call-audio").title = grp
+      ? `${I18N.t("callAudio")} (${I18N.t("callControllerRelay")})`
+      : `${I18N.t("callAudio")} (${I18N.t("callDirectP2P")})`;
+    $("btn-call-video").title = grp
+      ? `${I18N.t("callVideo")} (${I18N.t("callControllerRelay")})`
+      : `${I18N.t("callVideo")} (${I18N.t("callDirectP2P")})`;
     updateHeaderFavorite();
     updateHeaderStatus();
     updateHeaderTransport();
     updateP2POnlyBanner();
+    updateGroupCallBanner();
   }
 
   function updateP2POnlyBanner() {
@@ -3044,7 +3222,45 @@
           }
         }
 
-        if (p.kind === "image" && m.mediaId) {
+        const pol = effectiveMediaPolicy(m);
+        const mediaExpired = !m.mediaGone && isMessageMediaExpired(m);
+        if (mediaExpired) {
+          destroyMessageAttachmentLocally(m);
+        }
+
+        if (m.mediaGone || mediaExpired) {
+          const goneEl = document.createElement("div");
+          goneEl.className = "msg-gone";
+          goneEl.innerHTML = `
+            <span class="msg-gone-icon" aria-label="${escapeHtml(I18N.t("policyGoneTitle"))}">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            </span>
+            <div class="msg-gone-text">
+              <strong>${escapeHtml(I18N.t("policyGoneTitle"))}</strong>
+              <span>${escapeHtml(I18N.t("policyGoneSub"))}</span>
+            </div>
+          `;
+          bubble.appendChild(goneEl);
+        } else if (pol.maxViews > 0 && m.mediaId) {
+          const remaining = Math.max(0, pol.maxViews - pol.viewsUsed);
+          const kindIcon = p.kind === "image" ? "🖼️" : (p.kind === "video" ? "🎬" : (p.kind === "voice" ? "🎙️" : "📎"));
+          const kindLabel = p.kind === "image" ? I18N.t("photo") : (p.kind === "video" ? I18N.t("video") : (p.kind === "voice" ? I18N.t("voiceNote") : (p.fileName || I18N.t("file"))));
+          const card = document.createElement("button");
+          card.type = "button";
+          card.className = "msg-ephem-card";
+          const subTxt = mine
+            ? I18N.t("policySentViews").replace("{used}", String(pol.viewsUsed)).replace("{max}", String(pol.maxViews))
+            : `${I18N.t("policyViewsLeft").replace("{n}", String(remaining))} · ${I18N.t("policyTapToView")}`;
+          card.innerHTML = `
+            <span class="msg-ephem-orb">${kindIcon}</span>
+            <div class="msg-ephem-body">
+              <strong>${escapeHtml(kindLabel)}</strong>
+              <span>👁️ ${escapeHtml(subTxt)}${pol.ttl ? " · ⏳ " + escapeHtml(formatPolicyTtlLabel(pol.ttl)) : ""}</span>
+            </div>
+          `;
+          card.addEventListener("click", () => openEphemeralAttachment(m, p, conv));
+          bubble.appendChild(card);
+        } else if (p.kind === "image" && m.mediaId) {
           const img = document.createElement("img");
           img.className = "msg-img";
           img.alt = p.caption || p.fileName || "Photo";
@@ -3060,6 +3276,7 @@
             cap.innerHTML = formatRichText(p.caption);
             bubble.appendChild(cap);
           }
+          appendMediaPolicyBadges(bubble, pol);
         } else if (p.kind === "video" && m.mediaId) {
           const vid = document.createElement("video");
           vid.className = "msg-video";
@@ -3075,10 +3292,13 @@
             cap.innerHTML = formatRichText(p.caption);
             bubble.appendChild(cap);
           }
+          appendMediaPolicyBadges(bubble, pol);
         } else if (p.kind === "voice" && m.mediaId) {
           bubble.appendChild(buildVoicePlayer(m, p, conv));
+          appendMediaPolicyBadges(bubble, pol);
         } else if (p.kind === "file" && m.mediaId) {
           bubble.appendChild(buildFileCard(m, p, conv));
+          appendMediaPolicyBadges(bubble, pol);
         } else {
           const txt = document.createElement("div");
           txt.className = "msg-text";
@@ -3410,8 +3630,20 @@
       encMediaBytes = encMedia.bytes;
     }
 
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+    let mediaMaxViews = 0;
+    let mediaTtl = "";
+    let mediaExpiresAt = "";
+    if (mediaBlob && payload.mediaPolicy) {
+      const mv = Number(payload.mediaPolicy.maxViews || 0);
+      mediaMaxViews = (mv === 1 || mv === 3) ? mv : 0;
+      mediaTtl = String(payload.mediaPolicy.ttl || "").trim();
+      mediaExpiresAt = computeMediaExpiresIso(mediaTtl, nowDate);
+      payload.mediaPolicy = { maxViews: mediaMaxViews, ttl: mediaTtl, expiresAt: mediaExpiresAt };
+    }
+
     const { iv, ciphertext } = await CRYPTO.encryptJSON(key, conv.id, payload);
-    const nowIso = new Date().toISOString();
 
     // --- MODE 1: Server Relay Disabled (Strict P2P-Only!) ---
     // Never upload media or post messages to the server; deliver P2P immediately to connected peers
@@ -3434,6 +3666,11 @@
         mediaIv,
         mediaMime,
         mediaSize,
+        mediaMaxViews,
+        mediaViewsUsed: 0,
+        mediaTtl,
+        mediaExpiresAt,
+        mediaGone: false,
         replyTo: payload.replyTo || "",
         transport: "p2p",
         createdAt: nowIso,
@@ -3499,6 +3736,11 @@
         mediaIv,
         mediaMime,
         mediaSize,
+        mediaMaxViews,
+        mediaViewsUsed: 0,
+        mediaTtl,
+        mediaExpiresAt,
+        mediaGone: false,
         replyTo: payload.replyTo || "",
         transport: "p2p",
         createdAt: nowIso,
@@ -3557,6 +3799,9 @@
         mediaIv,
         mediaMime,
         mediaSize,
+        mediaMaxViews,
+        mediaTtl,
+        mediaExpiresAt,
         replyTo: payload.replyTo || "",
       }),
     });
@@ -4109,7 +4354,7 @@
         const f = item.getAsFile();
         if (f) {
           e.preventDefault();
-          handleFileSend(f);
+          openAttachmentPolicyModal(f);
           return;
         }
       }
@@ -4178,15 +4423,244 @@
     }
   });
 
-  // --- File Attachments + Drag & Drop (No animated GIFs) ---
+  // --- File Attachments + Drag & Drop + View Limit / Survival Policy Picker ---
+  function formatPolicyTtlLabel(ttl) {
+    switch (String(ttl || "").toLowerCase()) {
+      case "1d": return I18N.t("policyTtl1d");
+      case "1w": return I18N.t("policyTtl1w");
+      case "1m": return I18N.t("policyTtl1m");
+      case "3m": return I18N.t("policyTtl3m");
+      case "6m": return I18N.t("policyTtl6m");
+      case "12m": return I18N.t("policyTtl12m");
+      default: return I18N.t("policyTtlLifetime");
+    }
+  }
+
+  function appendMediaPolicyBadges(bubble, pol) {
+    if (!pol || (!pol.maxViews && !pol.ttl)) return;
+    const wrap = document.createElement("div");
+    wrap.className = "msg-policy-badges";
+    if (pol.maxViews > 0) {
+      const left = Math.max(0, pol.maxViews - pol.viewsUsed);
+      wrap.innerHTML += `<span class="msg-policy-tag">👁️ ${left}/${pol.maxViews}</span>`;
+    }
+    if (pol.ttl) {
+      wrap.innerHTML += `<span class="msg-policy-tag">⏳ ${escapeHtml(formatPolicyTtlLabel(pol.ttl))}</span>`;
+    }
+    bubble.appendChild(wrap);
+  }
+
+  async function openEphemeralAttachment(m, p, conv) {
+    if (!m || m.mediaGone || isMessageMediaExpired(m)) {
+      await destroyMessageAttachmentLocally(m);
+      renderMessages(false);
+      return;
+    }
+    const pol = effectiveMediaPolicy(m);
+    const mine = m.senderId === me?.id;
+    const url = await resolveMediaUrl(m, conv, { ephemeral: !mine });
+    if (!url) {
+      await destroyMessageAttachmentLocally(m);
+      renderMessages(false);
+      showToast(I18N.t("policyGoneSub"));
+      return;
+    }
+
+    const body = $("ephem-viewer-body");
+    body.innerHTML = "";
+    if (p.kind === "image") {
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = p.caption || p.fileName || "Photo";
+      body.appendChild(img);
+    } else if (p.kind === "video") {
+      const v = document.createElement("video");
+      v.src = url;
+      v.controls = true;
+      v.autoplay = true;
+      v.playsInline = true;
+      body.appendChild(v);
+    } else if (p.kind === "voice") {
+      const a = document.createElement("audio");
+      a.src = url;
+      a.controls = true;
+      a.autoplay = true;
+      body.appendChild(a);
+    } else {
+      const box = document.createElement("div");
+      box.className = "att-preview-file";
+      const dl = document.createElement("a");
+      dl.href = url;
+      dl.download = p.fileName || "attachment";
+      dl.className = "btn primary";
+      dl.textContent = `⬇ ${p.fileName || I18N.t("file")}`;
+      box.innerHTML = `<span class="att-ico">📎</span>`;
+      box.appendChild(dl);
+      body.appendChild(box);
+    }
+
+    const capEl = $("ephem-viewer-caption");
+    if (p.caption) {
+      capEl.textContent = p.caption;
+      capEl.hidden = false;
+    } else {
+      capEl.hidden = true;
+    }
+
+    const remainingAfter = mine ? Math.max(0, pol.maxViews - pol.viewsUsed) : Math.max(0, pol.maxViews - pol.viewsUsed - 1);
+    $("ephem-viewer-pill").textContent = mine
+      ? I18N.t("policySentViews").replace("{used}", String(pol.viewsUsed)).replace("{max}", String(pol.maxViews))
+      : (remainingAfter === 0 ? "🔥 Last view — will be destroyed on close" : `👁️ ${I18N.t("policyViewsLeft").replace("{n}", String(remainingAfter))}`);
+    $("ephem-viewer-title").textContent = p.fileName || (p.kind === "image" ? I18N.t("photo") : p.kind);
+
+    ephemViewerState = { msg: m, conv, url, revokeOnClose: !mine, willDestroy: false };
+    $("ephem-viewer-dialog").showModal();
+
+    // Consume view on the server / DB (for recipients)
+    if (!mine) {
+      if (m.transport === "p2p") {
+        m.mediaViewsUsed = Number(m.mediaViewsUsed || 0) + 1;
+        const exhausted = pol.maxViews > 0 && m.mediaViewsUsed >= pol.maxViews;
+        ephemViewerState.willDestroy = exhausted;
+        if (exhausted) {
+          await destroyMessageAttachmentLocally(m);
+        } else {
+          await DB.saveP2PMessage(stripTransient(m)).catch(() => {});
+        }
+        // Notify sender over P2P so sender's DB & bubble also mirror views / Gone icon!
+        for (const r of convRecipients(conv)) {
+          if (!r.isDemo && P2P.isDirect(r.id)) {
+            P2P.sendPacket(r.id, {
+              type: "msgUpdate",
+              data: {
+                conversationId: conv.id,
+                messageId: m.id,
+                action: "mediaView",
+                mediaViewsUsed: m.mediaViewsUsed,
+                mediaGone: exhausted,
+              },
+            });
+          }
+        }
+      } else {
+        try {
+          const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/messages/${encodeURIComponent(m.id)}/view`, {
+            method: "POST",
+          });
+          if (res?.message) {
+            m.mediaViewsUsed = res.message.mediaViewsUsed;
+            if (res.message.mediaGone) {
+              ephemViewerState.willDestroy = true;
+              await destroyMessageAttachmentLocally(m);
+            }
+          }
+        } catch {}
+      }
+    }
+  }
+
+  function closeEphemeralViewer() {
+    const st = ephemViewerState;
+    ephemViewerState = null;
+    if ($("ephem-viewer-dialog").open) $("ephem-viewer-dialog").close();
+    $("ephem-viewer-body").innerHTML = "";
+    if (st?.url && st.revokeOnClose) {
+      try { URL.revokeObjectURL(st.url); } catch {}
+    }
+    if (activeConvId) renderMessages(false);
+    renderSidebar();
+  }
+  $("ephem-viewer-close")?.addEventListener("click", closeEphemeralViewer);
+  $("ephem-viewer-dialog")?.addEventListener("close", () => {
+    if (ephemViewerState) closeEphemeralViewer();
+  });
+
   $("btn-attach").addEventListener("click", () => $("file-input").click());
   $("file-input").addEventListener("change", (e) => {
     const f = e.target.files?.[0];
     e.target.value = "";
-    if (f) handleFileSend(f);
+    if (f) openAttachmentPolicyModal(f);
   });
 
-  async function handleFileSend(file, caption = "") {
+  function clearPendingAttachment() {
+    pendingAttachFile = null;
+    if (pendingAttachPreviewUrl) {
+      try { URL.revokeObjectURL(pendingAttachPreviewUrl); } catch {}
+      pendingAttachPreviewUrl = "";
+    }
+    $("att-preview").innerHTML = "";
+  }
+
+  function setAttachPolicyPill(groupSelector, attr, value) {
+    document.querySelectorAll(`${groupSelector} .policy-pill`).forEach((b) => {
+      b.classList.toggle("active", b.dataset[attr] === String(value));
+    });
+  }
+
+  document.querySelectorAll("#att-views-pills .policy-pill").forEach((b) => {
+    b.addEventListener("click", () => setAttachPolicyPill("#att-views-pills", "views", b.dataset.views));
+  });
+  document.querySelectorAll("#att-ttl-pills .policy-pill").forEach((b) => {
+    b.addEventListener("click", () => setAttachPolicyPill("#att-ttl-pills", "ttl", b.dataset.ttl));
+  });
+  $("attach-policy-dialog")?.addEventListener("close", clearPendingAttachment);
+
+  function openAttachmentPolicyModal(file) {
+    if (!activeConv()) return;
+    const lowerName = (file.name || "").toLowerCase();
+    if (file.type === "image/gif" || lowerName.endsWith(".gif")) {
+      showToast(I18N.t("errGifBlocked"));
+      return;
+    }
+    if (file.size > 60 * 1024 * 1024) {
+      showToast("File is too large (max 60 MB)");
+      return;
+    }
+    clearPendingAttachment();
+    pendingAttachFile = file;
+    $("att-caption").value = "";
+    setAttachPolicyPill("#att-views-pills", "views", "0");
+    setAttachPolicyPill("#att-ttl-pills", "ttl", "");
+
+    const prev = $("att-preview");
+    prev.innerHTML = "";
+    if (file.type.startsWith("image/")) {
+      pendingAttachPreviewUrl = URL.createObjectURL(file);
+      const img = document.createElement("img");
+      img.src = pendingAttachPreviewUrl;
+      prev.appendChild(img);
+    } else if (file.type.startsWith("video/")) {
+      pendingAttachPreviewUrl = URL.createObjectURL(file);
+      const vid = document.createElement("video");
+      vid.src = pendingAttachPreviewUrl;
+      vid.controls = true;
+      vid.playsInline = true;
+      prev.appendChild(vid);
+    } else if (file.type.startsWith("audio/")) {
+      pendingAttachPreviewUrl = URL.createObjectURL(file);
+      const aud = document.createElement("audio");
+      aud.src = pendingAttachPreviewUrl;
+      aud.controls = true;
+      prev.appendChild(aud);
+    } else {
+      prev.innerHTML = `<div class="att-preview-file"><span class="att-ico">📎</span><strong>${escapeHtml(file.name || "attachment")}</strong></div>`;
+    }
+    $("att-file-meta").textContent = `${file.name || "attachment"} · ${humanBytes(file.size)}`;
+    $("attach-policy-dialog").showModal();
+  }
+
+  $("attach-policy-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const file = pendingAttachFile;
+    if (!file) return;
+    const caption = $("att-caption").value.trim();
+    const maxViews = Number(document.querySelector("#att-views-pills .policy-pill.active")?.dataset.views || 0);
+    const ttl = document.querySelector("#att-ttl-pills .policy-pill.active")?.dataset.ttl || "";
+    $("attach-policy-dialog").close();
+    await handleFileSend(file, caption, { maxViews, ttl });
+  });
+
+  async function handleFileSend(file, caption = "", mediaPolicy = null) {
     if (!activeConv()) return;
     const lowerName = (file.name || "").toLowerCase();
     if (file.type === "image/gif" || lowerName.endsWith(".gif")) {
@@ -4209,6 +4683,7 @@
       fileSize: file.size,
       mime: file.type || "application/octet-stream",
       replyTo: replyToMsg ? replyToMsg.id : "",
+      mediaPolicy: mediaPolicy || { maxViews: 0, ttl: "" },
     };
     clearComposerContext();
     try {
@@ -4240,7 +4715,9 @@
     dragDepth = 0;
     $("drop-overlay").hidden = true;
     const files = e.dataTransfer?.files;
-    if (files?.length) {
+    if (files?.length === 1) {
+      openAttachmentPolicyModal(files[0]);
+    } else if (files?.length > 1) {
       for (const f of files) handleFileSend(f);
     }
   });
@@ -4348,6 +4825,10 @@
       if (discard || ms < 350 || !chunks.length) return;
       const blob = new Blob(chunks, { type });
       const ext = type.includes("mp4") ? "m4a" : type.includes("ogg") ? "ogg" : "webm";
+      const recMaxViews = Number($("rec-max-views")?.value || 0);
+      const recTtl = $("rec-ttl")?.value || "";
+      if ($("rec-max-views")) $("rec-max-views").value = "0";
+      if ($("rec-ttl")) $("rec-ttl").value = "";
       await sendEncryptedPayload({
         kind: "voice",
         fileName: `voice.${ext}`,
@@ -4355,6 +4836,7 @@
         durationMs: Math.round(ms),
         transcript: liveTranscript,
         replyTo: replyToMsg ? replyToMsg.id : "",
+        mediaPolicy: { maxViews: recMaxViews, ttl: recTtl },
       }, blob);
       clearComposerContext();
     };
@@ -4424,6 +4906,10 @@
     const kind = camState.mode === "video" ? "video" : "image";
     const ext = kind === "video" ? (blob.type.includes("mp4") ? "mp4" : "webm") : "jpg";
     const caption = $("cam-caption").value.trim();
+    const camMaxViews = Number($("cam-max-views")?.value || 0);
+    const camTtl = $("cam-ttl")?.value || "";
+    if ($("cam-max-views")) $("cam-max-views").value = "0";
+    if ($("cam-ttl")) $("cam-ttl").value = "";
     closeCameraModal();
     await sendEncryptedPayload({
       kind,
@@ -4431,6 +4917,7 @@
       fileName: `capture.${ext}`,
       mime: blob.type || (kind === "video" ? "video/webm" : "image/jpeg"),
       replyTo: replyToMsg ? replyToMsg.id : "",
+      mediaPolicy: { maxViews: camMaxViews, ttl: camTtl },
     }, blob);
     clearComposerContext();
   });
@@ -4975,9 +5462,15 @@
     }
   });
 
-  // --- 1:1 WebRTC Audio & Video Calls (Direct P2P + Demo Loopback Test) ---
+  // --- Audio & Video Calls (1:1 Direct P2P via WebSocket + Controller-Routed Group E2EE) ---
   $("btn-call-audio").addEventListener("click", () => startCall("audio"));
   $("btn-call-video").addEventListener("click", () => startCall("video"));
+  $("btn-join-group-call")?.addEventListener("click", () => {
+    const conv = activeConv();
+    if (!conv || !isGroupConv(conv)) return;
+    const room = activeGroupCalls.get(conv.id);
+    startGroupCall(conv, room?.kind === "video" ? "video" : "audio");
+  });
   $("btn-call-accept").addEventListener("click", acceptIncomingCall);
   $("btn-call-decline").addEventListener("click", declineIncomingCall);
   $("btn-call-hangup").addEventListener("click", () => endCall(true));
@@ -4985,12 +5478,310 @@
   $("btn-call-cam").addEventListener("click", toggleCallCam);
   $("btn-call-screen").addEventListener("click", toggleScreenShare);
 
+  function formatCallDuration(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
+  function startRingtone() {
+    stopRingtone();
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const chime = () => {
+      try {
+        if (!ringAudioCtx) ringAudioCtx = new AudioCtx();
+        if (ringAudioCtx.state === "suspended") ringAudioCtx.resume().catch(() => {});
+        const now = ringAudioCtx.currentTime;
+        const osc = ringAudioCtx.createOscillator();
+        const gain = ringAudioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(523.25, now);
+        osc.frequency.setValueAtTime(659.25, now + 0.16);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(0.08, now + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.48);
+        osc.connect(gain);
+        gain.connect(ringAudioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.5);
+      } catch {}
+    };
+    chime();
+    ringToneTimer = setInterval(chime, 1900);
+  }
+
+  function stopRingtone() {
+    if (ringToneTimer) {
+      clearInterval(ringToneTimer);
+      ringToneTimer = null;
+    }
+    if (ringAudioCtx) {
+      try { ringAudioCtx.close(); } catch {}
+      ringAudioCtx = null;
+    }
+  }
+
+  async function refreshCalls() {
+    if (!me) return;
+    try {
+      const res = await api("/api/calls");
+      callLogs = Array.isArray(res.logs) ? res.logs : [];
+      activeGroupCalls.clear();
+      for (const room of (res.activeGroupCalls || [])) {
+        if (room && room.conversationId && room.activeCount > 0) {
+          activeGroupCalls.set(room.conversationId, room);
+        }
+      }
+      updateCallRailDots();
+      updateGroupCallBanner();
+      if (navTab === "call" || navTab === "video") renderCallsSidebar();
+    } catch {}
+  }
+
+  function updateCallRailDots() {
+    let anyAudio = false;
+    let anyVideo = false;
+    for (const r of activeGroupCalls.values()) {
+      if (r.kind === "video") anyVideo = true;
+      else anyAudio = true;
+    }
+    const cd = $("rail-call-dot");
+    const vd = $("rail-video-dot");
+    if (cd) cd.hidden = !anyAudio;
+    if (vd) vd.hidden = !anyVideo;
+  }
+
+  function updateGroupCallBanner() {
+    const banner = $("group-call-banner");
+    if (!banner) return;
+    const conv = activeConv();
+    if (!conv || !isGroupConv(conv)) {
+      banner.hidden = true;
+      return;
+    }
+    const room = activeGroupCalls.get(conv.id);
+    if (!room || room.activeCount <= 0 || (callState?.mode === "controller" && callState.convId === conv.id)) {
+      banner.hidden = true;
+      return;
+    }
+    $("gcb-title").textContent = I18N.t(room.kind === "video" ? "callGroupLiveVideo" : "callGroupLiveAudio");
+    $("gcb-sub").textContent = I18N.t("callGroupParticipants").replace("{n}", String(room.activeCount));
+    banner.hidden = false;
+  }
+
+  function renderCallsSidebar() {
+    const kind = navTab === "video" ? "video" : "audio";
+    const titleEl = $("calls-pane-title");
+    if (titleEl) titleEl.textContent = I18N.t(kind === "video" ? "callsVideoTitle" : "callsAudioTitle");
+
+    const activeWrap = $("calls-active-wrap");
+    const activeList = $("calls-active-list");
+    const quickList = $("calls-quick-list");
+    const histList = $("calls-history-list");
+    if (!activeList || !quickList || !histList) return;
+
+    // 1. Live Controller-Routed Group Calls
+    const liveRooms = Array.from(activeGroupCalls.values());
+    activeList.innerHTML = "";
+    activeWrap.hidden = liveRooms.length === 0;
+    for (const room of liveRooms) {
+      const conv = conversations.find((c) => c.id === room.conversationId);
+      const row = document.createElement("div");
+      row.className = "call-row live-room";
+      const av = document.createElement("div");
+      av.className = "avatar sm";
+      if (conv) renderConvAvatar(av, conv, false);
+      else av.textContent = "👥";
+
+      const body = document.createElement("div");
+      body.className = "call-row-body";
+      const t = document.createElement("div");
+      t.className = "call-row-title";
+      t.textContent = conv ? convTitle(conv) : "Group Call";
+      const sub = document.createElement("div");
+      sub.className = "call-row-sub";
+      sub.innerHTML = `<span class="call-route-tag controller">🔀 ${room.kind === "video" ? "Video" : "Audio"}</span><span>${I18N.t("callGroupParticipants").replace("{n}", String(room.activeCount))}</span>`;
+      body.append(t, sub);
+
+      const joinBtn = document.createElement("button");
+      joinBtn.type = "button";
+      joinBtn.className = "btn primary xs-btn";
+      joinBtn.textContent = I18N.t("callJoin");
+      joinBtn.addEventListener("click", () => {
+        if (conv) startGroupCall(conv, room.kind === "video" ? "video" : "audio");
+      });
+
+      row.append(av, body, joinBtn);
+      activeList.appendChild(row);
+    }
+
+    // 2. Quick-Dial: Groups (Controller-routed) + Contacts (1:1 Direct P2P)
+    quickList.innerHTML = "";
+    const groups = conversations.filter((c) => isGroupConv(c));
+    const peerList = contacts.filter((c) => c.id !== me?.id);
+    const dialIcon = kind === "video"
+      ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2.5"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72 12.84 12.84 0 00.7 2.81 2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45 12.84 12.84 0 002.81.7A2 2 0 0122 16.92z"/></svg>';
+
+    if (groups.length === 0 && peerList.length === 0) {
+      quickList.innerHTML = `<div class="calls-empty">${I18N.t("callsNoTargets")}</div>`;
+    } else {
+      for (const grp of groups) {
+        const row = document.createElement("div");
+        row.className = "call-row";
+        const av = document.createElement("div");
+        av.className = "avatar sm";
+        renderConvAvatar(av, grp, false);
+        const body = document.createElement("div");
+        body.className = "call-row-body";
+        const t = document.createElement("div");
+        t.className = "call-row-title";
+        t.textContent = convTitle(grp);
+        const sub = document.createElement("div");
+        sub.className = "call-row-sub";
+        sub.innerHTML = `<span class="call-route-tag controller">🔀 Controller</span><span>${(grp.members || []).length} members</span>`;
+        body.append(t, sub);
+
+        const acts = document.createElement("div");
+        acts.className = "call-row-actions";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "call-action-btn";
+        btn.title = `${I18N.t(kind === "video" ? "callVideo" : "callAudio")} (${I18N.t("callControllerRelay")})`;
+        btn.innerHTML = dialIcon;
+        btn.addEventListener("click", () => startGroupCall(grp, kind));
+        acts.appendChild(btn);
+
+        row.append(av, body, acts);
+        quickList.appendChild(row);
+      }
+
+      for (const p of peerList) {
+        const row = document.createElement("div");
+        row.className = "call-row";
+        const av = document.createElement("div");
+        av.className = "avatar sm";
+        renderAvatar(av, p, true);
+        const body = document.createElement("div");
+        body.className = "call-row-body";
+        const t = document.createElement("div");
+        t.className = "call-row-title";
+        t.textContent = p.nickname;
+        const sub = document.createElement("div");
+        sub.className = "call-row-sub";
+        const statusTxt = p.isDemo ? "Demo Loopback" : (p.online ? "Online" : "Offline");
+        sub.innerHTML = `<span class="call-route-tag p2p">⚡ P2P</span><span>${statusTxt}</span>`;
+        body.append(t, sub);
+
+        const acts = document.createElement("div");
+        acts.className = "call-row-actions";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "call-action-btn";
+        btn.title = `${I18N.t(kind === "video" ? "callVideo" : "callAudio")} (${I18N.t("callDirectP2P")})`;
+        btn.innerHTML = dialIcon;
+        btn.addEventListener("click", () => {
+          const dm = conversations.find((c) => !isGroupConv(c) && c.peer?.id === p.id);
+          startDirectCall(p, kind, dm?.id || "");
+        });
+        acts.appendChild(btn);
+
+        row.append(av, body, acts);
+        quickList.appendChild(row);
+      }
+    }
+
+    // 3. Recent Call Logs (filtered by audio/video tab)
+    histList.innerHTML = "";
+    const filtered = callLogs.filter((l) => l.kind === kind);
+    if (filtered.length === 0) {
+      histList.innerHTML = `<div class="calls-empty">${I18N.t("callsNoneRecent")}</div>`;
+      return;
+    }
+    for (const log of filtered.slice(0, 30)) {
+      const row = document.createElement("div");
+      row.className = "call-row";
+      const isCtrl = log.mode === "controller";
+      const conv = log.conversationId ? conversations.find((c) => c.id === log.conversationId) : null;
+      const peerId = log.callerId === me?.id ? log.peerId : log.callerId;
+      const peer = peerId ? findContact(peerId) : null;
+
+      const av = document.createElement("div");
+      av.className = "avatar sm";
+      if (isCtrl && conv) renderConvAvatar(av, conv, false);
+      else if (peer) renderAvatar(av, peer, false);
+      else av.textContent = isCtrl ? "👥" : "📞";
+
+      const body = document.createElement("div");
+      body.className = "call-row-body";
+      const t = document.createElement("div");
+      t.className = "call-row-title";
+      t.textContent = isCtrl
+        ? (conv ? convTitle(conv) : "Group Call")
+        : (peer?.nickname || "Contact");
+      const sub = document.createElement("div");
+      sub.className = "call-row-sub";
+      const dir = isCtrl ? "👥" : (log.callerId === me?.id ? "↗" : "↙");
+      const dur = log.durationSec > 0 ? formatCallDuration(log.durationSec) : (log.status || "ended");
+      const when = log.createdAt ? new Date(log.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+      sub.innerHTML = `<span class="call-route-tag ${isCtrl ? "controller" : "p2p"}">${isCtrl ? "🔀 Controller" : "⚡ P2P"}</span><span>${dir} ${dur} · ${when}</span>`;
+      body.append(t, sub);
+
+      const acts = document.createElement("div");
+      acts.className = "call-row-actions";
+      const cb = document.createElement("button");
+      cb.type = "button";
+      cb.className = "call-action-btn";
+      cb.innerHTML = dialIcon;
+      cb.addEventListener("click", () => {
+        if (isCtrl && conv) startGroupCall(conv, kind);
+        else if (peer) startDirectCall(peer, kind, conv?.id || "");
+      });
+      acts.appendChild(cb);
+
+      row.append(av, body, acts);
+      histList.appendChild(row);
+    }
+  }
+
+  async function recordDirectCallLog(state, status) {
+    if (!state || state.mode !== "p2p" || !state.peerId) return;
+    const dur = state.startedAt ? Math.max(0, Math.round((Date.now() - state.startedAt) / 1000)) : 0;
+    try {
+      await api("/api/calls", {
+        method: "POST",
+        body: JSON.stringify({
+          conversationId: state.convId || "",
+          peerId: state.peerId,
+          kind: state.kind || "audio",
+          mode: "p2p",
+          status: status || (dur > 0 ? "completed" : "ended"),
+          durationSec: dur,
+        }),
+      });
+      refreshCalls();
+    } catch {}
+  }
+
   async function startCall(kind) {
-    if (!activePeer || callState) return;
+    const conv = activeConv();
+    if (!conv || callState) return;
+    if (isGroupConv(conv)) {
+      return startGroupCall(conv, kind);
+    }
+    if (activePeer) {
+      return startDirectCall(activePeer, kind, conv.id);
+    }
+  }
+
+  async function startDirectCall(peer, kind, convId) {
+    if (!peer || callState) return;
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: kind === "video" ? { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } } : false,
       });
     } catch {
@@ -4999,8 +5790,20 @@
     }
 
     // Demo loopback test so user can verify audio/video right away with Nova!
-    if (activePeer.isDemo) {
-      callState = { peerId: activePeer.id, peer: activePeer, kind, demo: true, local: stream, startedAt: Date.now(), muted: false, camOff: false };
+    if (peer.isDemo) {
+      callState = {
+        mode: "p2p",
+        convId: convId || "",
+        peerId: peer.id,
+        peer,
+        kind,
+        demo: true,
+        local: stream,
+        startedAt: Date.now(),
+        muted: false,
+        camOff: false,
+        logged: false,
+      };
       showCallOverlay(I18N.t("callDemoLoopback"));
       $("call-local").srcObject = stream;
       $("call-remote").srcObject = stream;
@@ -5010,16 +5813,29 @@
       return;
     }
 
-    if (!activePeer.online) {
+    if (!peer.online) {
       stream.getTracks().forEach((t) => t.stop());
-      showToast(`${activePeer.nickname} is offline`);
+      showToast(`${peer.nickname} is offline`);
       return;
     }
 
     const pc = new RTCPeerConnection(P2P.ICE_CONFIG);
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-    callState = { peerId: activePeer.id, peer: activePeer, kind, pc, local: stream, pendingIce: [], startedAt: null, muted: false, camOff: false };
-    bindCallPC(pc, activePeer.id);
+    callState = {
+      mode: "p2p",
+      convId: convId || "",
+      peerId: peer.id,
+      peer,
+      kind,
+      pc,
+      local: stream,
+      pendingIce: [],
+      startedAt: null,
+      muted: false,
+      camOff: false,
+      logged: false,
+    };
+    bindCallPC(pc, peer.id);
     showCallOverlay(I18N.t("callCalling"));
     $("call-local").srcObject = stream;
     $("call-audio-stage").hidden = kind === "video";
@@ -5027,9 +5843,150 @@
     try {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      wsSend({ type: "callInvite", data: { to: activePeer.id, kind, sdp: pc.localDescription } });
+      wsSend({ type: "callInvite", data: { to: peer.id, kind, sdp: pc.localDescription } });
     } catch {
       endCall(true);
+    }
+  }
+
+  // --- Controller-Routed Group Audio & Video Calls (/ws/group-call/{convId}) ---
+  async function startGroupCall(conv, kind) {
+    if (!conv || !isGroupConv(conv) || callState) return;
+    if (!window.MAppGroupCall) {
+      showToast("Group call engine unavailable");
+      return;
+    }
+    const groupKey = await getConversationKey(conv);
+    let joined;
+    try {
+      callState = {
+        mode: "controller",
+        convId: conv.id,
+        conv,
+        kind: kind === "video" ? "video" : "audio",
+        startedAt: Date.now(),
+        muted: false,
+        camOff: kind !== "video",
+        participants: [],
+        speakingIds: new Set(),
+        videoFrames: new Map(),
+      };
+      joined = await window.MAppGroupCall.join({
+        convId: conv.id,
+        kind: callState.kind,
+        groupKey,
+        myUserId: me.id,
+        onRoomState: (room) => {
+          if (!callState || callState.mode !== "controller" || callState.convId !== conv.id) return;
+          callState.participants = room.participants || [];
+          const count = callState.participants.length;
+          $("call-status").textContent = count > 1
+            ? I18N.t("callGroupParticipants").replace("{n}", String(count))
+            : I18N.t("callGroupWaiting");
+          renderGroupCallGrid();
+        },
+        onSpeaking: (uid, isSpeaking) => {
+          if (!callState || callState.mode !== "controller") return;
+          if (isSpeaking) callState.speakingIds.add(uid);
+          else callState.speakingIds.delete(uid);
+          const tile = document.querySelector(`.gc-tile[data-uid="${CSS.escape(uid)}"]`);
+          if (tile) tile.classList.toggle("speaking", isSpeaking);
+        },
+        onVideoFrame: (uid, blobUrl) => {
+          if (!callState || callState.mode !== "controller") return;
+          callState.videoFrames.set(uid, blobUrl);
+          const tile = document.querySelector(`.gc-tile[data-uid="${CSS.escape(uid)}"]`);
+          if (!tile) return;
+          let img = tile.querySelector("img.gc-tile-img");
+          if (!img) {
+            img = document.createElement("img");
+            img.className = "gc-tile-img";
+            tile.prepend(img);
+          }
+          img.src = blobUrl;
+          img.hidden = false;
+          const av = tile.querySelector(".gc-tile-avatar");
+          if (av) av.hidden = true;
+        },
+        onClose: () => {
+          if (callState?.mode === "controller" && callState.convId === conv.id) {
+            endCall(false);
+          }
+        },
+      });
+    } catch {
+      callState = null;
+      showToast(I18N.t("errMediaDenied"));
+      return;
+    }
+
+    callState.local = joined.localStream;
+    callState.camOff = !joined.hasVideo;
+    if (!callState.participants.length) {
+      callState.participants = [{
+        userId: me.id,
+        nickname: me.nickname,
+        handle: me.handle,
+        muted: false,
+        camOff: callState.camOff,
+      }];
+    }
+    showCallOverlay(I18N.t("callGroupWaiting"));
+    $("btn-call-cam").classList.toggle("off", callState.camOff);
+    renderGroupCallGrid();
+    updateGroupCallBanner();
+    startCallClock();
+  }
+
+  function renderGroupCallGrid() {
+    const grid = $("call-group-grid");
+    if (!grid || !callState || callState.mode !== "controller") return;
+    grid.innerHTML = "";
+    const parts = callState.participants.length
+      ? callState.participants
+      : [{ userId: me.id, nickname: me.nickname, handle: me.handle, muted: callState.muted, camOff: callState.camOff }];
+
+    for (const p of parts) {
+      const isMe = p.userId === me?.id;
+      const tile = document.createElement("div");
+      tile.className = "gc-tile" + (callState.speakingIds.has(p.userId) ? " speaking" : "");
+      tile.dataset.uid = p.userId;
+
+      const userObj = isMe ? me : (findContact(p.userId) || { id: p.userId, nickname: p.nickname || "Member" });
+      const av = document.createElement("div");
+      av.className = "avatar lg gc-tile-avatar";
+      renderAvatar(av, userObj, false);
+
+      if (isMe && !callState.camOff && callState.local?.getVideoTracks().length) {
+        const v = document.createElement("video");
+        v.className = "gc-tile-video";
+        v.autoplay = true;
+        v.playsInline = true;
+        v.muted = true;
+        v.srcObject = new MediaStream(callState.local.getVideoTracks());
+        tile.appendChild(v);
+        av.hidden = true;
+      } else if (!isMe && !p.camOff && callState.videoFrames.has(p.userId)) {
+        const img = document.createElement("img");
+        img.className = "gc-tile-img";
+        img.src = callState.videoFrames.get(p.userId);
+        tile.appendChild(img);
+        av.hidden = true;
+      }
+      tile.appendChild(av);
+
+      const foot = document.createElement("div");
+      foot.className = "gc-tile-footer";
+      const nm = document.createElement("span");
+      nm.className = "gc-tile-name";
+      nm.textContent = isMe ? `${me.nickname} (${I18N.t("callYou")})` : (p.nickname || userObj.nickname);
+      const badges = document.createElement("span");
+      badges.className = "gc-tile-badges";
+      if (p.muted) badges.innerHTML += `<span title="${I18N.t("callMuted")}">🔇</span>`;
+      if (!p.camOff) badges.innerHTML += `<span title="Video">📹</span>`;
+      foot.append(nm, badges);
+      tile.appendChild(foot);
+      grid.appendChild(tile);
     }
   }
 
@@ -5040,7 +5997,7 @@
     pc.ontrack = (e) => {
       const remote = $("call-remote");
       remote.muted = false;
-      remote.srcObject = e.streams[0];
+      remote.srcObject = (e.streams && e.streams[0]) ? e.streams[0] : new MediaStream([e.track]);
       remote.play().catch(() => {});
     };
     pc.onconnectionstatechange = () => {
@@ -5066,11 +6023,22 @@
           return;
         }
         const peer = findContact(from) || { id: from, nickname: data.nickname || "Contact" };
-        callState = { peerId: from, peer, kind: data.kind === "video" ? "video" : "audio", offer: data.sdp, pendingIce: [], incoming: true };
+        const dm = conversations.find((c) => !isGroupConv(c) && c.peer?.id === from);
+        callState = {
+          mode: "p2p",
+          convId: dm?.id || "",
+          peerId: from,
+          peer,
+          kind: data.kind === "video" ? "video" : "audio",
+          offer: data.sdp,
+          pendingIce: [],
+          incoming: true,
+        };
         renderAvatar($("ring-avatar"), peer, false);
         $("ring-name").textContent = peer.nickname;
-        $("ring-kind").textContent = I18N.t(callState.kind === "video" ? "callIncomingVideo" : "callIncomingAudio");
+        $("ring-kind").textContent = `${I18N.t(callState.kind === "video" ? "callIncomingVideo" : "callIncomingAudio")} · ⚡ Direct P2P`;
         $("incoming-call-dialog").showModal();
+        startRingtone();
         break;
       }
       case "callAnswer": {
@@ -5095,7 +6063,9 @@
       case "callHangup":
       case "callCancel": {
         if (callState && callState.peerId === from) {
-          endCall(false);
+          stopRingtone();
+          const status = type === "callDecline" ? "declined" : (type === "callBusy" ? "missed" : undefined);
+          endCall(false, status);
           showToast(type === "callBusy" ? "Peer is busy or offline" : "Call ended");
         }
         break;
@@ -5104,21 +6074,38 @@
   }
 
   async function acceptIncomingCall() {
+    stopRingtone();
     if (!callState?.incoming) return;
     $("incoming-call-dialog").close();
-    const { peerId, peer, kind, offer, pendingIce } = callState;
+    const { convId, peerId, peer, kind, offer, pendingIce } = callState;
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: kind === "video" });
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: kind === "video" ? { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } } : false,
+      });
     } catch {
       wsSend({ type: "callDecline", data: { to: peerId } });
-      endCall(false);
+      endCall(false, "declined");
       showToast(I18N.t("errMediaDenied"));
       return;
     }
     const pc = new RTCPeerConnection(P2P.ICE_CONFIG);
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-    callState = { peerId, peer, kind, pc, local: stream, pendingIce, startedAt: null, muted: false, camOff: false };
+    callState = {
+      mode: "p2p",
+      convId: convId || "",
+      peerId,
+      peer,
+      kind,
+      pc,
+      local: stream,
+      pendingIce,
+      startedAt: null,
+      muted: false,
+      camOff: false,
+      logged: false,
+    };
     bindCallPC(pc, peerId);
     showCallOverlay(I18N.t("callConnecting"));
     $("call-local").srcObject = stream;
@@ -5136,19 +6123,37 @@
   }
 
   function declineIncomingCall() {
+    stopRingtone();
     $("incoming-call-dialog").close();
     if (callState?.peerId) wsSend({ type: "callDecline", data: { to: callState.peerId } });
     callState = null;
   }
 
   function showCallOverlay(statusText) {
-    $("call-peer-name").textContent = callState.peer.nickname;
+    const isCtrl = callState.mode === "controller";
+    $("call-peer-name").textContent = isCtrl ? convTitle(callState.conv) : callState.peer.nickname;
     $("call-status").textContent = statusText;
     $("call-timer").textContent = "00:00";
-    renderAvatar($("call-peer-avatar"), callState.peer, false);
-    $("btn-call-cam").hidden = callState.kind !== "video";
-    $("btn-call-screen").hidden = callState.kind !== "video" || !navigator.mediaDevices?.getDisplayMedia;
-    $("call-local").hidden = callState.kind !== "video";
+
+    const pill = $("call-transport-pill");
+    if (pill) {
+      pill.className = "call-transport-pill " + (isCtrl ? "controller" : "p2p");
+      pill.textContent = I18N.t(isCtrl ? "callModeController" : "callModeP2P");
+    }
+
+    $("call-1to1-stage").hidden = isCtrl;
+    $("call-group-grid").hidden = !isCtrl;
+
+    if (!isCtrl) {
+      renderAvatar($("call-peer-avatar"), callState.peer, false);
+      $("btn-call-cam").hidden = callState.kind !== "video";
+      $("btn-call-screen").hidden = callState.kind !== "video" || !navigator.mediaDevices?.getDisplayMedia;
+      $("call-local").hidden = callState.kind !== "video";
+    } else {
+      // Group calls allow turning camera on/off anytime!
+      $("btn-call-cam").hidden = false;
+      $("btn-call-screen").hidden = true;
+    }
     $("call-overlay").hidden = false;
   }
 
@@ -5158,19 +6163,38 @@
     callState.clock = setInterval(() => {
       if (!callState?.startedAt) return;
       const s = Math.floor((Date.now() - callState.startedAt) / 1000);
-      $("call-timer").textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+      $("call-timer").textContent = formatCallDuration(s);
     }, 500);
   }
 
   function toggleCallMute() {
-    if (!callState?.local) return;
+    if (!callState) return;
+    if (callState.mode === "controller") {
+      callState.muted = window.MAppGroupCall.setMuted(!callState.muted);
+      $("btn-call-mute").classList.toggle("off", callState.muted);
+      renderGroupCallGrid();
+      return;
+    }
+    if (!callState.local) return;
     callState.muted = !callState.muted;
     callState.local.getAudioTracks().forEach((t) => { t.enabled = !callState.muted; });
     $("btn-call-mute").classList.toggle("off", callState.muted);
   }
 
-  function toggleCallCam() {
-    if (!callState?.local) return;
+  async function toggleCallCam() {
+    if (!callState) return;
+    if (callState.mode === "controller") {
+      try {
+        callState.camOff = await window.MAppGroupCall.setCamOff(!callState.camOff);
+        callState.local = window.MAppGroupCall.getLocalStream();
+        $("btn-call-cam").classList.toggle("off", callState.camOff);
+        renderGroupCallGrid();
+      } catch {
+        showToast(I18N.t("errMediaDenied"));
+      }
+      return;
+    }
+    if (!callState.local) return;
     callState.camOff = !callState.camOff;
     callState.local.getVideoTracks().forEach((t) => { t.enabled = !callState.camOff; });
     $("btn-call-cam").classList.toggle("off", callState.camOff);
@@ -5192,15 +6216,34 @@
     } catch {}
   }
 
-  function endCall(notifyPeer) {
+  function endCall(notifyPeer, logStatus) {
+    stopRingtone();
     if ($("incoming-call-dialog").open) $("incoming-call-dialog").close();
     if (!callState) return;
-    clearInterval(callState.clock);
-    if (notifyPeer && !callState.demo && callState.peerId) {
-      wsSend({ type: "callHangup", data: { to: callState.peerId } });
+    const prev = callState;
+    clearInterval(prev.clock);
+
+    if (prev.mode === "controller") {
+      window.MAppGroupCall?.leave();
+      $("call-group-grid").innerHTML = "";
+      $("call-overlay").hidden = true;
+      $("btn-call-mute").classList.remove("off");
+      $("btn-call-cam").classList.remove("off");
+      callState = null;
+      updateGroupCallBanner();
+      setTimeout(() => { refreshCalls(); }, 350);
+      return;
     }
-    try { callState.pc?.close(); } catch {}
-    callState.local?.getTracks().forEach((t) => t.stop());
+
+    if (notifyPeer && !prev.demo && prev.peerId) {
+      wsSend({ type: "callHangup", data: { to: prev.peerId } });
+    }
+    if (!prev.logged && !prev.incoming) {
+      prev.logged = true;
+      recordDirectCallLog(prev, logStatus);
+    }
+    try { prev.pc?.close(); } catch {}
+    prev.local?.getTracks().forEach((t) => t.stop());
     $("call-remote").srcObject = null;
     $("call-local").srcObject = null;
     $("call-overlay").hidden = true;
@@ -5208,6 +6251,627 @@
     $("btn-call-cam").classList.remove("off");
     callState = null;
   }
+
+  // --- Live & Planned Streams (Host Go Live Studio + Viewer Stage & Waiting Room) ---
+  let createStreamKind = "video";
+  let createStreamMode = "live";
+
+  function formatStreamSchedule(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const nowMs = Date.now();
+    const diffMin = Math.round((d.getTime() - nowMs) / 60000);
+    const dateStr = d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    if (diffMin > 0 && diffMin < 60) return `${dateStr} · in ${diffMin}m`;
+    if (diffMin >= 60 && diffMin < 1440) return `${dateStr} · in ${Math.round(diffMin / 60)}h`;
+    return dateStr;
+  }
+
+  function updateStreamRailDot() {
+    const dot = $("rail-streams-dot");
+    if (!dot) return;
+    const anyLive = streamsList.some((s) => s.status === "live");
+    dot.hidden = !anyLive;
+  }
+
+  function upsertStreamItem(st) {
+    if (!st || !st.id) return;
+    st.isMine = !!(me && st.hostId === me.id);
+    if (st.status === "ended") {
+      streamsList = streamsList.filter((x) => x.id !== st.id);
+      if (streamState && streamState.stream.id === st.id) {
+        closeStreamStage(false);
+        showToast(I18N.t("streamEndedToast"));
+      }
+    } else {
+      const idx = streamsList.findIndex((x) => x.id === st.id);
+      if (idx >= 0) streamsList[idx] = st;
+      else streamsList.unshift(st);
+      if (streamState && streamState.stream.id === st.id) {
+        streamState.stream = st;
+        paintStreamStageHeader();
+      }
+    }
+    updateStreamRailDot();
+    if (navTab === "streams") renderStreamsSidebar();
+  }
+
+  async function refreshStreams() {
+    if (!me) return;
+    try {
+      const res = await api("/api/streams");
+      streamsList = Array.isArray(res.streams) ? res.streams : [];
+      updateStreamRailDot();
+      if (navTab === "streams") renderStreamsSidebar();
+    } catch {}
+  }
+
+  function renderStreamsSidebar() {
+    const liveWrap = $("streams-live-wrap");
+    const liveList = $("streams-live-list");
+    const planWrap = $("streams-planned-wrap");
+    const planList = $("streams-planned-list");
+    const emptyEl = $("streams-empty");
+    if (!liveList || !planList) return;
+
+    const live = streamsList.filter((s) => s.status === "live");
+    const planned = streamsList.filter((s) => s.status === "planned");
+
+    liveWrap.hidden = live.length === 0;
+    planWrap.hidden = planned.length === 0;
+    emptyEl.hidden = live.length > 0 || planned.length > 0;
+
+    liveList.innerHTML = "";
+    for (const st of live) {
+      liveList.appendChild(buildStreamCard(st));
+    }
+    planList.innerHTML = "";
+    for (const st of planned) {
+      planList.appendChild(buildStreamCard(st));
+    }
+  }
+
+  function buildStreamCard(st) {
+    const card = document.createElement("div");
+    card.className = "stream-card" + (st.status === "live" ? " is-live" : "");
+
+    const top = document.createElement("div");
+    top.className = "stream-card-top";
+
+    const av = document.createElement("div");
+    av.className = "avatar sm";
+    const hostUser = st.isMine ? me : (findContact(st.hostId) || { id: st.hostId, nickname: st.hostName || "Host", hasPhoto: st.hostHasPhoto });
+    renderAvatar(av, hostUser, false);
+
+    const info = document.createElement("div");
+    info.className = "stream-card-info";
+    const title = document.createElement("div");
+    title.className = "stream-card-title";
+    title.textContent = st.title;
+    const meta = document.createElement("div");
+    meta.className = "stream-card-meta";
+    const kindTag = st.kind === "audio" ? "🎙️ Audio" : "📹 Video";
+    const subExtra = st.status === "live"
+      ? `👁️ ${st.viewerCount || 0}`
+      : `📅 ${formatStreamSchedule(st.scheduledAt)}`;
+    meta.innerHTML = `<span>${escapeHtml(st.hostName || "Host")}</span><span>·</span><span>${kindTag}</span><span>·</span><span>${escapeHtml(subExtra)}</span>`;
+    info.append(title, meta);
+
+    const pill = document.createElement("span");
+    pill.className = "stream-live-pill " + (st.status === "live" ? "live" : "planned");
+    pill.textContent = st.status === "live" ? "LIVE" : "PLANNED";
+
+    top.append(av, info, pill);
+    card.appendChild(top);
+
+    if (st.description) {
+      const desc = document.createElement("div");
+      desc.className = "stream-card-desc";
+      desc.textContent = st.description;
+      card.appendChild(desc);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "stream-card-actions";
+    if (st.isMine) {
+      if (st.status === "planned") {
+        const goBtn = document.createElement("button");
+        goBtn.type = "button";
+        goBtn.className = "btn primary xs-btn";
+        goBtn.textContent = I18N.t("streamGoLiveBtn");
+        goBtn.addEventListener("click", () => goLiveAndBroadcast(st));
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn ghost xs-btn danger";
+        delBtn.textContent = I18N.t("cancel");
+        delBtn.addEventListener("click", async () => {
+          try {
+            await api(`/api/streams/${encodeURIComponent(st.id)}`, { method: "DELETE" });
+            refreshStreams();
+          } catch (err) { showToast(err.message); }
+        });
+        actions.append(goBtn, delBtn);
+      } else {
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "btn primary xs-btn";
+        openBtn.textContent = "Studio";
+        openBtn.addEventListener("click", () => openHostStreamStage(st));
+        const endBtn = document.createElement("button");
+        endBtn.type = "button";
+        endBtn.className = "btn ghost xs-btn danger";
+        endBtn.textContent = I18N.t("streamEndBtn");
+        endBtn.addEventListener("click", async () => {
+          try {
+            await api(`/api/streams/${encodeURIComponent(st.id)}/end`, { method: "POST" });
+            refreshStreams();
+          } catch (err) { showToast(err.message); }
+        });
+        actions.append(openBtn, endBtn);
+      }
+    } else {
+      const joinBtn = document.createElement("button");
+      joinBtn.type = "button";
+      joinBtn.className = "btn primary xs-btn";
+      joinBtn.textContent = st.status === "live" ? I18N.t("streamJoinBtn") : I18N.t("streamWaitingBtn");
+      joinBtn.addEventListener("click", () => openViewerStreamStage(st));
+      actions.append(joinBtn);
+    }
+    card.appendChild(actions);
+    return card;
+  }
+
+  // Create Stream Modal
+  $("btn-new-stream")?.addEventListener("click", () => {
+    $("stream-title-input").value = "";
+    $("stream-desc-input").value = "";
+    showErr($("stream-create-error"), "");
+    setCreateStreamKind("video");
+    setCreateStreamMode("live");
+    // Default planned time = +1 hour from now in local datetime-local format
+    const d = new Date(Date.now() + 3600 * 1000);
+    d.setMinutes(Math.ceil(d.getMinutes() / 15) * 15, 0, 0);
+    const localIso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    $("stream-sched-input").value = localIso;
+    $("stream-create-dialog").showModal();
+  });
+
+  function setCreateStreamKind(kind) {
+    createStreamKind = kind === "audio" ? "audio" : "video";
+    document.querySelectorAll("#stream-kind-pills .policy-pill").forEach((b) => {
+      b.classList.toggle("active", b.dataset.streamKind === createStreamKind);
+    });
+  }
+
+  function setCreateStreamMode(mode) {
+    createStreamMode = mode === "planned" ? "planned" : "live";
+    document.querySelectorAll("#stream-mode-pills .policy-pill").forEach((b) => {
+      b.classList.toggle("active", b.dataset.streamMode === createStreamMode);
+    });
+    $("stream-sched-wrap").hidden = createStreamMode !== "planned";
+    $("stream-create-submit").textContent = I18N.t(createStreamMode === "planned" ? "streamScheduleBtn" : "streamStartNowBtn");
+  }
+
+  document.querySelectorAll("#stream-kind-pills .policy-pill").forEach((b) => {
+    b.addEventListener("click", () => setCreateStreamKind(b.dataset.streamKind));
+  });
+  document.querySelectorAll("#stream-mode-pills .policy-pill").forEach((b) => {
+    b.addEventListener("click", () => setCreateStreamMode(b.dataset.streamMode));
+  });
+
+  $("stream-create-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showErr($("stream-create-error"), "");
+    const title = $("stream-title-input").value.trim();
+    const description = $("stream-desc-input").value.trim();
+    if (!title) {
+      showErr($("stream-create-error"), "Title is required");
+      return;
+    }
+    let scheduledAt = "";
+    if (createStreamMode === "planned") {
+      const val = $("stream-sched-input").value;
+      if (!val) {
+        showErr($("stream-create-error"), "Please pick a planned date and time");
+        return;
+      }
+      const parsed = new Date(val);
+      if (Number.isNaN(parsed.getTime())) {
+        showErr($("stream-create-error"), "Invalid date/time");
+        return;
+      }
+      scheduledAt = parsed.toISOString();
+    }
+    try {
+      const res = await api("/api/streams", {
+        method: "POST",
+        body: JSON.stringify({
+          title,
+          description,
+          kind: createStreamKind,
+          mode: createStreamMode,
+          scheduledAt,
+        }),
+      });
+      $("stream-create-dialog").close();
+      const st = res.stream;
+      upsertStreamItem(st);
+      if (st.status === "live") {
+        openHostStreamStage(st);
+      } else {
+        showToast("Stream scheduled! Push Go Live when ready.");
+      }
+    } catch (err) {
+      showErr($("stream-create-error"), err.message);
+    }
+  });
+
+  async function goLiveAndBroadcast(st) {
+    try {
+      const res = await api(`/api/streams/${encodeURIComponent(st.id)}/go-live`, { method: "POST" });
+      const liveSt = res.stream;
+      upsertStreamItem(liveSt);
+      await openHostStreamStage(liveSt);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function paintStreamStageHeader() {
+    if (!streamState) return;
+    const st = streamState.stream;
+    const isLive = st.status === "live";
+    const pill = $("stream-live-pill");
+    pill.className = "stream-live-pill " + (isLive ? "live" : "planned");
+    pill.textContent = isLive ? "🔴 LIVE" : "📅 PLANNED";
+    $("stream-stage-title").textContent = st.title;
+    $("stream-stage-host").textContent = `${st.hostName || "Host"} · ${st.kind === "audio" ? "🎙️ Audio" : "📹 Video"}`;
+    $("stream-viewer-badge").textContent = `👁️ ${streamState.viewerCount || st.viewerCount || 0}`;
+    const showGoLive = streamState.role === "host" && !isLive;
+    $("btn-stream-go-live").hidden = !showGoLive;
+    $("btn-stream-stage-golive").hidden = !showGoLive;
+  }
+
+  function appendStreamChatMessage(msg) {
+    const list = $("stream-chat-list");
+    if (!list) return;
+    const row = document.createElement("div");
+    row.className = "stream-chat-msg" + (msg.isHost ? " host" : "");
+    row.innerHTML = `<strong>${escapeHtml(msg.nickname || "Viewer")}${msg.isHost ? " (Host)" : ""}</strong><span>${escapeHtml(msg.text || "")}</span>`;
+    list.appendChild(row);
+    list.scrollTop = list.scrollHeight;
+  }
+
+  function showStreamFloatReact(emoji) {
+    const box = $("stream-react-float");
+    if (!box) return;
+    const el = document.createElement("span");
+    el.className = "stream-float-item";
+    el.textContent = emoji;
+    box.appendChild(el);
+    setTimeout(() => el.remove(), 1850);
+  }
+
+  async function openHostStreamStage(st) {
+    if (callState) endCall(true);
+    if (streamState) closeStreamStage(false);
+    $("stream-chat-list").innerHTML = "";
+    const hostUser = me;
+    renderAvatar($("stream-host-avatar"), hostUser, false);
+
+    streamState = {
+      role: "host",
+      stream: st,
+      startedAt: st.startedAt ? new Date(st.startedAt).getTime() : Date.now(),
+      viewerCount: st.viewerCount || 0,
+      muted: false,
+      camOff: st.kind === "audio",
+      clock: null,
+    };
+    paintStreamStageHeader();
+    $("btn-stream-mute").hidden = false;
+    $("btn-stream-cam").hidden = false;
+    $("btn-stream-screen").hidden = !navigator.mediaDevices?.getDisplayMedia;
+    $("btn-stream-viewer-mute").hidden = true;
+    $("btn-stream-end").textContent = I18N.t("streamEndBtn");
+    $("stream-viewer-img").hidden = true;
+    $("stream-overlay").hidden = false;
+
+    try {
+      const res = await window.MAppStream.startHost({
+        streamId: st.id,
+        kind: st.kind,
+        onRoomState: (rs) => {
+          if (!streamState) return;
+          streamState.viewerCount = rs.viewerCount || 0;
+          if (rs.status) streamState.stream.status = rs.status;
+          paintStreamStageHeader();
+        },
+        onChat: appendStreamChatMessage,
+        onReact: (r) => showStreamFloatReact(r.emoji),
+        onClose: () => {
+          if (streamState?.stream.id === st.id) closeStreamStage(false);
+        },
+      });
+      streamState.camOff = !res.hasVideo;
+      $("btn-stream-cam").classList.toggle("off", streamState.camOff);
+      if (res.hasVideo) {
+        $("stream-host-video").srcObject = res.localStream;
+        $("stream-host-video").hidden = false;
+        $("stream-placeholder").hidden = true;
+      } else {
+        $("stream-host-video").hidden = true;
+        $("stream-placeholder").hidden = false;
+        $("stream-placeholder-title").textContent = "🎙️ Broadcasting Audio Live";
+        $("stream-placeholder-sub").textContent = st.title;
+      }
+      startStreamClock();
+    } catch {
+      closeStreamStage(false);
+      showToast(I18N.t("errMediaDenied"));
+    }
+  }
+
+  async function openViewerStreamStage(st) {
+    if (callState) endCall(true);
+    if (streamState) closeStreamStage(false);
+    $("stream-chat-list").innerHTML = "";
+    const hostUser = findContact(st.hostId) || { id: st.hostId, nickname: st.hostName || "Host", hasPhoto: st.hostHasPhoto };
+    renderAvatar($("stream-host-avatar"), hostUser, false);
+
+    streamState = {
+      role: "viewer",
+      stream: st,
+      startedAt: st.startedAt ? new Date(st.startedAt).getTime() : null,
+      viewerCount: st.viewerCount || 0,
+      viewerMuted: false,
+      clock: null,
+    };
+    paintStreamStageHeader();
+    $("btn-stream-mute").hidden = true;
+    $("btn-stream-cam").hidden = true;
+    $("btn-stream-screen").hidden = true;
+    $("btn-stream-go-live").hidden = true;
+    $("btn-stream-stage-golive").hidden = true;
+    $("btn-stream-viewer-mute").hidden = false;
+    $("btn-stream-viewer-mute").classList.remove("off");
+    $("btn-stream-end").textContent = I18N.t("streamLeaveBtn");
+    $("stream-host-video").hidden = true;
+    $("stream-viewer-img").hidden = true;
+    $("stream-placeholder").hidden = false;
+    $("stream-placeholder-title").textContent = st.status === "live" ? "Connecting to stream…" : I18N.t("streamWaitingForHost");
+    $("stream-placeholder-sub").textContent = st.status === "planned" && st.scheduledAt ? formatStreamSchedule(st.scheduledAt) : st.title;
+    $("stream-overlay").hidden = false;
+
+    await window.MAppStream.joinViewer({
+      streamId: st.id,
+      onRoomState: (rs) => {
+        if (!streamState) return;
+        streamState.viewerCount = rs.viewerCount || 0;
+        if (rs.status) streamState.stream.status = rs.status;
+        if (rs.status === "live" && !streamState.startedAt) {
+          streamState.startedAt = Date.now();
+          startStreamClock();
+        }
+        if (rs.status === "live" && rs.hostCamOff) {
+          $("stream-viewer-img").hidden = true;
+          $("stream-placeholder").hidden = false;
+          $("stream-placeholder-title").textContent = "🎙️ Live Audio Broadcast";
+          $("stream-placeholder-sub").textContent = streamState.stream.title;
+        } else if (rs.status === "planned") {
+          $("stream-placeholder-title").textContent = I18N.t("streamWaitingForHost");
+        } else if (rs.status === "ended") {
+          closeStreamStage(false);
+          showToast(I18N.t("streamEndedToast"));
+          return;
+        }
+        paintStreamStageHeader();
+      },
+      onVideoFrame: (blobUrl) => {
+        if (!streamState) return;
+        const img = $("stream-viewer-img");
+        img.src = blobUrl;
+        img.hidden = false;
+        $("stream-placeholder").hidden = true;
+      },
+      onChat: appendStreamChatMessage,
+      onReact: (r) => showStreamFloatReact(r.emoji),
+      onClose: () => {
+        if (streamState?.stream.id === st.id) closeStreamStage(false);
+      },
+    });
+    if (st.status === "live") startStreamClock();
+  }
+
+  function startStreamClock() {
+    if (!streamState) return;
+    clearInterval(streamState.clock);
+    streamState.clock = setInterval(() => {
+      if (!streamState?.startedAt) {
+        $("stream-timer").textContent = "00:00";
+        return;
+      }
+      const s = Math.floor((Date.now() - streamState.startedAt) / 1000);
+      $("stream-timer").textContent = formatCallDuration(s);
+    }, 500);
+  }
+
+  async function closeStreamStage(endOnServer) {
+    const prev = streamState;
+    if (!prev) return;
+    streamState = null;
+    clearInterval(prev.clock);
+    window.MAppStream?.stop();
+    $("stream-host-video").srcObject = null;
+    $("stream-viewer-img").src = "";
+    $("stream-overlay").hidden = true;
+    $("btn-stream-mute").classList.remove("off");
+    $("btn-stream-cam").classList.remove("off");
+    $("btn-stream-viewer-mute").classList.remove("off");
+    if (endOnServer && prev.role === "host") {
+      try {
+        await api(`/api/streams/${encodeURIComponent(prev.stream.id)}/end`, { method: "POST" });
+      } catch {}
+      refreshStreams();
+    }
+  }
+
+  $("btn-stream-mute")?.addEventListener("click", () => {
+    if (!streamState || streamState.role !== "host") return;
+    streamState.muted = window.MAppStream.setHostMuted(!streamState.muted);
+    $("btn-stream-mute").classList.toggle("off", streamState.muted);
+  });
+  $("btn-stream-cam")?.addEventListener("click", async () => {
+    if (!streamState || streamState.role !== "host") return;
+    try {
+      streamState.camOff = await window.MAppStream.setHostCamOff(!streamState.camOff);
+      $("btn-stream-cam").classList.toggle("off", streamState.camOff);
+      $("stream-host-video").hidden = streamState.camOff;
+      $("stream-placeholder").hidden = !streamState.camOff;
+    } catch { showToast(I18N.t("errMediaDenied")); }
+  });
+  $("btn-stream-screen")?.addEventListener("click", async () => {
+    if (!streamState || streamState.role !== "host") return;
+    try {
+      await window.MAppStream.toggleHostScreenShare((s, sharing) => {
+        $("stream-host-video").srcObject = s;
+        $("stream-host-video").hidden = false;
+        $("stream-placeholder").hidden = true;
+        $("btn-stream-screen").classList.toggle("active", sharing);
+      });
+    } catch {}
+  });
+  $("btn-stream-go-live")?.addEventListener("click", () => {
+    if (streamState?.role === "host") goLiveAndBroadcast(streamState.stream);
+  });
+  $("btn-stream-stage-golive")?.addEventListener("click", () => {
+    if (streamState?.role === "host") goLiveAndBroadcast(streamState.stream);
+  });
+  $("btn-stream-viewer-mute")?.addEventListener("click", () => {
+    if (!streamState || streamState.role !== "viewer") return;
+    streamState.viewerMuted = window.MAppStream.setViewerMuted(!streamState.viewerMuted);
+    $("btn-stream-viewer-mute").classList.toggle("off", streamState.viewerMuted);
+    $("btn-stream-viewer-mute").textContent = streamState.viewerMuted ? "🔇" : "🔊";
+  });
+  $("btn-stream-end")?.addEventListener("click", () => {
+    closeStreamStage(streamState?.role === "host");
+  });
+  $("stream-chat-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = $("stream-chat-input");
+    const txt = inp.value.trim();
+    if (!txt) return;
+    inp.value = "";
+    window.MAppStream?.sendChat(txt);
+  });
+  document.querySelectorAll(".stream-react-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      window.MAppStream?.sendReact(b.dataset.streamEmoji);
+    });
+  });
+
+  // --- Private Web Search (Startpage rendered inside OnlyUs) ---
+  function loadSearchHistory() {
+    try {
+      const raw = localStorage.getItem(SEARCH_HIST_KEY);
+      const arr = JSON.parse(raw || "[]");
+      searchHistory = Array.isArray(arr) ? arr.filter((x) => typeof x === "string" && x.trim()).slice(0, 15) : [];
+    } catch {
+      searchHistory = [];
+    }
+  }
+  loadSearchHistory();
+
+  function saveSearchHistory() {
+    try {
+      localStorage.setItem(SEARCH_HIST_KEY, JSON.stringify(searchHistory.slice(0, 15)));
+    } catch {}
+  }
+
+  function renderSearchHistory() {
+    const sec = $("sp-history-section");
+    const list = $("sp-history-list");
+    if (!sec || !list) return;
+    list.innerHTML = "";
+    sec.hidden = searchHistory.length === 0;
+    for (const q of searchHistory) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sp-history-item";
+      btn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span>${escapeHtml(q)}</span>`;
+      btn.addEventListener("click", () => runStartpageSearch(q));
+      list.appendChild(btn);
+    }
+  }
+
+  async function runStartpageSearch(rawQuery) {
+    const q = String(rawQuery || "").trim();
+    if (!q) return;
+    lastSearchQuery = q;
+    if ($("sp-side-input")) $("sp-side-input").value = q;
+    if ($("sp-main-input")) $("sp-main-input").value = q;
+    if ($("sp-hero-input")) $("sp-hero-input").value = q;
+
+    // Record locally on device
+    searchHistory = [q, ...searchHistory.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 15);
+    saveSearchHistory();
+    renderSearchHistory();
+
+    // Ensure Search tab & right pane are active (including mobile slide-in)
+    if (navTab !== "search") setNavTab("search");
+    $("app-view").classList.add("in-chat");
+
+    const ext = $("sp-open-external");
+    if (ext) {
+      ext.href = `https://www.startpage.com/sp/search?query=${encodeURIComponent(q)}`;
+      ext.hidden = false;
+    }
+
+    const emptyEl = $("search-empty");
+    const loadEl = $("search-loading");
+    const frame = $("search-results-frame");
+    if (emptyEl) emptyEl.hidden = true;
+    if (frame) frame.hidden = true;
+    if (loadEl) loadEl.hidden = false;
+
+    try {
+      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { credentials: "same-origin" });
+      const html = await res.text();
+      if (frame) {
+        frame.srcdoc = html;
+        frame.hidden = false;
+      }
+    } catch (err) {
+      if (frame) {
+        frame.srcdoc = `<!doctype html><html><body style="font-family:system-ui;background:#0b1118;color:#e2e8f0;padding:32px;text-align:center;"><h3>Search failed</h3><p>${escapeHtml(err.message || "Network error")}</p></body></html>`;
+        frame.hidden = false;
+      }
+    } finally {
+      if (loadEl) loadEl.hidden = true;
+    }
+  }
+
+  $("sp-side-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    runStartpageSearch($("sp-side-input")?.value);
+  });
+  $("sp-main-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    runStartpageSearch($("sp-main-input")?.value);
+  });
+  $("sp-hero-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    runStartpageSearch($("sp-hero-input")?.value);
+  });
+  $("btn-sp-clear-history")?.addEventListener("click", () => {
+    searchHistory = [];
+    saveSearchHistory();
+    renderSearchHistory();
+  });
+  $("btn-search-back")?.addEventListener("click", () => {
+    $("app-view").classList.remove("in-chat");
+  });
 
   // --- Local AI Assistant (PocketAI · Ministral 3 3B) ---
   let lastAICompletion = "";

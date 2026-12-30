@@ -33,11 +33,14 @@ type Options struct {
 type Server struct {
 	Store               *store.Store
 	Hub                 *hub.Hub
+	GroupCalls          *GroupCallHub
+	Streams             *StreamHub
 	Demo                *demo.Bot
 	AI                  *ai.Client
 	ControllerSecret    string
 	CloudflareToken     string
 	CloudflareAccountID string
+	StartpageURL        string
 	ClientFS            fs.FS
 	ControllerFS        fs.FS
 	upgrader            websocket.Upgrader
@@ -46,9 +49,11 @@ type Server struct {
 }
 
 func New(st *store.Store, h *hub.Hub, bot *demo.Bot, opt Options, clientFS, controllerFS fs.FS) *Server {
-	return &Server{
+	srv := &Server{
 		Store:               st,
 		Hub:                 h,
+		GroupCalls:          NewGroupCallHub(),
+		Streams:             NewStreamHub(),
 		Demo:                bot,
 		AI:                  ai.NewClient(),
 		ControllerSecret:    opt.ControllerSecret,
@@ -61,6 +66,19 @@ func New(st *store.Store, h *hub.Hub, bot *demo.Bot, opt Options, clientFS, cont
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
 	}
+	// Background sweeper permanently destroys expired TTL attachments & notifies clients
+	go func() {
+		ticker := time.NewTicker(45 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			if expired := srv.Store.PurgeExpiredMedia(); len(expired) > 0 {
+				for _, m := range expired {
+					srv.broadcastMessageUpdate(m.ConversationID, m)
+				}
+			}
+		}
+	}()
+	return srv
 }
 
 func (s *Server) Handler() http.Handler {
@@ -95,6 +113,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/conversations/{id}/messages/{msgId}", s.handleDeleteMessage)
 	mux.HandleFunc("POST /api/conversations/{id}/messages/{msgId}/react", s.handleReactMessage)
 	mux.HandleFunc("POST /api/conversations/{id}/messages/{msgId}/receipt", s.handleMessageReceipt)
+	mux.HandleFunc("POST /api/conversations/{id}/messages/{msgId}/view", s.handleViewAttachment)
 	mux.HandleFunc("POST /api/conversations/{id}/read", s.handleMarkRead)
 	mux.HandleFunc("POST /api/conversations/{id}/media", s.handleUploadMedia)
 	mux.HandleFunc("GET /api/conversations/{id}/media/{mediaId}", s.handleGetMedia)
@@ -105,11 +124,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/statuses/{id}/media", s.handleGetStatusMedia)
 	mux.HandleFunc("POST /api/statuses/{id}/view", s.handleViewStatus)
 	mux.HandleFunc("DELETE /api/statuses/{id}", s.handleDeleteStatus)
+	mux.HandleFunc("GET /api/calls", s.handleListCalls)
+	mux.HandleFunc("POST /api/calls", s.handleRecordCall)
+	mux.HandleFunc("GET /api/streams", s.handleListStreams)
+	mux.HandleFunc("POST /api/streams", s.handleCreateStream)
+	mux.HandleFunc("POST /api/streams/{id}/go-live", s.handleGoLiveStream)
+	mux.HandleFunc("POST /api/streams/{id}/end", s.handleEndStream)
+	mux.HandleFunc("DELETE /api/streams/{id}", s.handleDeleteStream)
+	mux.HandleFunc("GET /api/search", s.handleStartpageSearch)
 	mux.HandleFunc("GET /api/ai/status", s.handleAIStatus)
 	mux.HandleFunc("POST /api/ai/assist", s.handleAIAssist)
 
 	// WebSockets
 	mux.HandleFunc("GET /ws/client", s.handleClientWS)
+	mux.HandleFunc("GET /ws/group-call/{id}", s.handleGroupCallWS)
+	mux.HandleFunc("GET /ws/streams/{id}", s.handleStreamWS)
 	mux.HandleFunc("GET /ws/controller", s.handleControllerWS)
 
 	// Controller (admin) API
@@ -513,16 +542,19 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		ID         string `json:"id"`
-		E2EE       *bool  `json:"e2ee"`
-		IV         string `json:"iv"`
-		Ciphertext string `json:"ciphertext"`
-		Kind       string `json:"kind"`
-		MediaID    string `json:"mediaId"`
-		MediaIV    string `json:"mediaIv"`
-		MediaMIME  string `json:"mediaMime"`
-		MediaSize  int64  `json:"mediaSize"`
-		ReplyTo    string `json:"replyTo"`
+		ID             string `json:"id"`
+		E2EE           *bool  `json:"e2ee"`
+		IV             string `json:"iv"`
+		Ciphertext     string `json:"ciphertext"`
+		Kind           string `json:"kind"`
+		MediaID        string `json:"mediaId"`
+		MediaIV        string `json:"mediaIv"`
+		MediaMIME      string `json:"mediaMime"`
+		MediaSize      int64  `json:"mediaSize"`
+		MediaMaxViews  int    `json:"mediaMaxViews"`
+		MediaTTL       string `json:"mediaTtl"`
+		MediaExpiresAt string `json:"mediaExpiresAt"`
+		ReplyTo        string `json:"replyTo"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request")
@@ -544,6 +576,9 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		MediaIV:        in.MediaIV,
 		MediaMIME:      in.MediaMIME,
 		MediaSize:      in.MediaSize,
+		MediaMaxViews:  in.MediaMaxViews,
+		MediaTTL:       in.MediaTTL,
+		MediaExpiresAt: in.MediaExpiresAt,
 		ReplyTo:        in.ReplyTo,
 	})
 	if err != nil {
@@ -600,6 +635,25 @@ func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.broadcastMessageUpdate(convID, msg)
+	writeJSON(w, http.StatusOK, map[string]any{"message": msg})
+}
+
+func (s *Server) handleViewAttachment(w http.ResponseWriter, r *http.Request) {
+	u, err := s.userFromRequest(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	convID := r.PathValue("id")
+	msgID := r.PathValue("msgId")
+	msg, changed, err := s.Store.ConsumeAttachmentView(convID, msgID, u.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if changed {
+		s.broadcastMessageUpdate(convID, msg)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"message": msg})
 }
 

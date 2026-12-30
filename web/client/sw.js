@@ -1,4 +1,4 @@
-const CACHE = "onlyus-static-v1";
+const CACHE = "onlyus-static-v4";
 const ASSETS = [
   "/",
   "/static/app.css",
@@ -6,6 +6,8 @@ const ASSETS = [
   "/static/db.js",
   "/static/crypto.js",
   "/static/p2p.js",
+  "/static/groupcall.js",
+  "/static/streams.js",
   "/static/ai.js",
   "/static/app.js",
   "/static/icon-192.png",

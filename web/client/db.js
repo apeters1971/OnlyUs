@@ -110,6 +110,11 @@ window.MAPP_DB = (() => {
     return tx("media", "readonly", (s) => s.get(id));
   }
 
+  async function deleteMedia(id) {
+    if (!id) return;
+    return tx("media", "readwrite", (s) => s.delete(id));
+  }
+
   return {
     saveIdentity,
     getIdentity,
@@ -121,5 +126,6 @@ window.MAPP_DB = (() => {
     removeOutboxItem,
     saveMedia,
     getMedia,
+    deleteMedia,
   };
 })();

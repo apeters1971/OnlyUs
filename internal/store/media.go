@@ -49,9 +49,10 @@ func (s *Store) MediaBlobPath(convID, mediaID, viewerID string) (string, error) 
 	if mediaID == "" || strings.ContainsAny(mediaID, `/\..`) {
 		return "", ErrNotFound
 	}
+	s.PurgeExpiredMedia()
 	var cnt int
 	err := s.db.QueryRow(
-		`SELECT COUNT(1) FROM messages WHERE conversation_id=? AND media_id=? AND deleted=0`,
+		`SELECT COUNT(1) FROM messages WHERE conversation_id=? AND media_id=? AND deleted=0 AND media_gone=0`,
 		convID, mediaID,
 	).Scan(&cnt)
 	if err != nil || cnt == 0 {
