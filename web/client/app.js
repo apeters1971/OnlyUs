@@ -400,8 +400,8 @@
   }
 
   function convTitle(conv) {
-    if (!conv) return "DirectApp";
-    return isGroupConv(conv) ? (conv.title || "Group") : (conv.peer?.nickname || "DirectApp");
+    if (!conv) return "OnlyUs";
+    return isGroupConv(conv) ? (conv.title || "Group") : (conv.peer?.nickname || "OnlyUs");
   }
 
   function convRecipients(conv) {
@@ -1006,7 +1006,7 @@
     ws = new WebSocket(`${proto}//${location.host}/ws/client`);
     ws.onopen = () => {
       $("ws-dot").classList.add("ok");
-      $("ws-label").textContent = "DirectApp · " + I18N.t("e2eeReady");
+      $("ws-label").textContent = "OnlyUs · " + I18N.t("e2eeReady");
       // Re-establish P2P across active chat AND all online chats so peer reload/wake always refreshes links!
       ensureP2PForConv(activeConv());
       for (const c of conversations) {
@@ -1463,18 +1463,22 @@
 
   // --- Favorite (Starred) Chats (stored privately per user on device) ---
   function favStorageKey() {
-    return `directapp:favorites:${me?.id || "anon"}`;
+    return `onlyus:favorites:${me?.id || "anon"}`;
   }
 
   function loadFavoriteConvs() {
     favoriteConvIds = new Set();
     try {
-      const raw = localStorage.getItem(favStorageKey());
+      const legacyKey = `directapp:favorites:${me?.id || "anon"}`;
+      const raw = localStorage.getItem(favStorageKey()) || localStorage.getItem(legacyKey);
       const arr = raw ? JSON.parse(raw) : [];
       if (Array.isArray(arr)) {
         for (const id of arr) {
           if (typeof id === "string" && id) favoriteConvIds.add(id);
         }
+      }
+      if (!localStorage.getItem(favStorageKey()) && favoriteConvIds.size > 0) {
+        saveFavoriteConvs();
       }
     } catch {}
   }

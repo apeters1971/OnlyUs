@@ -517,7 +517,7 @@ func TestLinkPreviewEndpointAndSSRFProtection(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(`<!doctype html><html><head>
-			<meta property="og:title" content="DirectApp &amp; Private P2P" />
+			<meta property="og:title" content="OnlyUs &amp; Private P2P" />
 			<meta property="og:description" content="Encrypted direct messaging without middlemen." />
 			<meta property="og:site_name" content="DirectBlog" />
 			<meta property="og:image" content="/thumb.png" />
@@ -559,7 +559,7 @@ func TestLinkPreviewEndpointAndSSRFProtection(t *testing.T) {
 	_ = json.NewDecoder(res.Body).Decode(&out)
 	res.Body.Close()
 
-	if out.Preview.Title != "DirectApp & Private P2P" {
+	if out.Preview.Title != "OnlyUs & Private P2P" {
 		t.Fatalf("unexpected title: %q", out.Preview.Title)
 	}
 	if out.Preview.SiteName != "DirectBlog" {

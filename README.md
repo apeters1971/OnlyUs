@@ -1,4 +1,4 @@
-# DirectApp
+# OnlyUs
 
 Private, End-to-End Encrypted, Direct Point-to-Point Messenger — **no middleman in the middle** — built with one Go controller binary, SQLite, WebSockets, WebRTC DataChannels, and an installable iPhone/Android PWA web client.
 
@@ -9,7 +9,7 @@ Private, End-to-End Encrypted, Direct Point-to-Point Messenger — **no middlema
 
 ## Highlights
 
-- **Direct Point-to-Point (P2P) Bypass**: When peers are online, DirectApp establishes a direct **WebRTC DataChannel** (`mapp-p2p`). Encrypted text messages, reactions, typing indicators, read/delivery receipts, edits, deletes, and chunked encrypted media/attachments flow directly browser-to-browser — bypassing the server completely. Tap the transport pill in any chat header to inspect live ICE candidate types, latency, and P2P bytes transferred.
+- **Direct Point-to-Point (P2P) Bypass**: When peers are online, OnlyUs establishes a direct **WebRTC DataChannel** (`mapp-p2p`). Encrypted text messages, reactions, typing indicators, read/delivery receipts, edits, deletes, and chunked encrypted media/attachments flow directly browser-to-browser — bypassing the server completely. Tap the transport pill in any chat header to inspect live ICE candidate types, latency, and P2P bytes transferred.
 - **Per-Chat Zero-Relay Mode (`Disable Server Relay / P2P-Only`)**: Any 1:1 DM or Group can disable server relay completely. Messages & media never touch the server (enforced both client-side and with `403 Forbidden` server-side); undelivered messages wait encrypted in your device's IndexedDB outbox and flush automatically over WebRTC P2P the instant peers connect.
 - **Encrypted Groups & Per-Member Delivery Visualization**: Create E2EE Groups with AES-256-GCM group keys wrapped per member via ECDH P-256, add or remove contacts, and inspect **per-member delivery status** directly under every outgoing group message — compact color-ringed mini-avatars plus an expandable **3-stage `Server → User Device → Seen` timeline** with exact timestamps and transport (`⚡ Direct P2P` vs `☁ Server Relay` vs `⏳ Queued for P2P`).
 - **End-to-End Encryption (ECDH P-256 + HKDF-SHA256 + AES-256-GCM)**: Every user generates a local identity keypair via the Web Crypto API, with PBKDF2-wrapped private key backup for seamless second-device unlock and 60-digit Safety Numbers / Group Key Fingerprints.
@@ -38,7 +38,7 @@ Run tests & build:
 
 ```bash
 make test
-make build    # bin/directapp
+make build    # bin/onlyus
 ```
 
 ## Environment Variables
@@ -64,6 +64,6 @@ internal/hub/       WebSocket presence & WebRTC P2P/call signaling hub
 internal/demo/      Automated E2EE virtual demo user (@nova) + Go crypto & media generators
 internal/ai/        Optional PocketAI / Ministral 3 3B OpenAI-compatible client
 internal/api/       REST API, Group & Receipt endpoints, WebSocket signaling, Whisper transcription
-web/client/         Installable DirectApp PWA Messenger UI (embedded via go:embed)
+web/client/         Installable OnlyUs PWA Messenger UI (embedded via go:embed)
 web/controller/     Controller admin dashboard (embedded via go:embed)
 ```

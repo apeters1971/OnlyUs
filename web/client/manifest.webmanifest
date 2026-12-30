@@ -1,6 +1,6 @@
 {
-  "name": "DirectApp",
-  "short_name": "DirectApp",
+  "name": "OnlyUs",
+  "short_name": "OnlyUs",
   "description": "Private Direct Point-to-Point End-to-End Encrypted Messenger — no middleman",
   "start_url": "/",
   "scope": "/",

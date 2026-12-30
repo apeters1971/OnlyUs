@@ -40,7 +40,7 @@ const (
 	previewMaxHTMLBytes  = 512 * 1024
 	previewMaxImageBytes = 2 * 1024 * 1024
 	previewMaxThumbWidth = 480
-	previewUserAgent     = "Mozilla/5.0 (compatible; DirectApp/1.0; +https://directapp.local)"
+	previewUserAgent     = "Mozilla/5.0 (compatible; OnlyUs/1.0; +https://onlyus.local)"
 )
 
 // linkPreviewClientOverride is nil in production (using the SSRF-hardened client).

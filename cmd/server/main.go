@@ -105,7 +105,7 @@ func main() {
 	if tls {
 		scheme = "https"
 	}
-	log.Printf("DirectApp controller listening on %s", addr)
+	log.Printf("OnlyUs controller listening on %s", addr)
 	if tls {
 		log.Printf("TLS certificate: %s", cert)
 	}
