@@ -197,6 +197,26 @@ func (s *Store) migrate() error {
 			PRIMARY KEY (message_id, user_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_receipts_msg ON message_receipts(message_id)`,
+		`CREATE TABLE IF NOT EXISTS statuses (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL,
+			text TEXT NOT NULL DEFAULT '',
+			bg TEXT NOT NULL DEFAULT '',
+			media_file TEXT NOT NULL DEFAULT '',
+			media_mime TEXT NOT NULL DEFAULT '',
+			media_size INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			expires_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_statuses_expires ON statuses(expires_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_statuses_user_created ON statuses(user_id, created_at)`,
+		`CREATE TABLE IF NOT EXISTS status_views (
+			status_id TEXT NOT NULL REFERENCES statuses(id) ON DELETE CASCADE,
+			viewer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			viewed_at TEXT NOT NULL,
+			PRIMARY KEY (status_id, viewer_id)
+		)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {

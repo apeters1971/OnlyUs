@@ -49,6 +49,12 @@
   let navTab = "chat";
   let sideTab = "all";
   let favoriteConvIds = new Set();
+  let statusState = { myStatuses: [], groups: [], maxPerUser: 10, ttlHours: 24 };
+  let statusComposeMode = "text";
+  let statusComposeBg = "emerald";
+  let statusComposeFile = null;
+  let statusComposePreviewUrl = "";
+  let statusViewer = null;
   let searchQuery = "";
   let replyToMsg = null;
   let editingMsg = null;
@@ -264,6 +270,7 @@
     I18N.setLang(b.dataset.lang);
     renderSidebar();
     renderNavRailView();
+    renderStatusSidebar();
     if (activeConvId) {
       updateHeaderFavorite();
       updateHeaderTransport();
@@ -627,6 +634,8 @@
     }
     typingPeers.clear();
     favoriteConvIds.clear();
+    closeStatusViewer();
+    statusState = { myStatuses: [], groups: [], maxPerUser: 10, ttlHours: 24 };
     P2P.closeAll();
     if (ws) { try { ws.close(); } catch {} ws = null; }
     CRYPTO.clearCache();
@@ -768,6 +777,7 @@
     setNavTab("chat");
     paintMe();
     renderSidebar();
+    refreshStatuses();
     initP2P();
     connectWS();
 
@@ -1185,6 +1195,11 @@
           peerReadAt.set(data.conversationId, data.readAt);
           if (activeConvId === data.conversationId) renderMessages(false);
         }
+        break;
+      }
+      case "statusUpdated":
+      case "statusViewed": {
+        refreshStatuses();
         break;
       }
     }
@@ -1706,14 +1721,25 @@
       b.setAttribute("aria-selected", String(on));
     });
     const chatView = $("sidebar-chat-view");
+    const statusView = $("sidebar-status-view");
     const csView = $("sidebar-coming-soon");
     if (!chatView || !csView) return;
     if (navTab === "chat") {
       chatView.hidden = false;
+      if (statusView) statusView.hidden = true;
       csView.hidden = true;
       return;
     }
+    if (navTab === "status" && statusView) {
+      chatView.hidden = true;
+      statusView.hidden = false;
+      csView.hidden = true;
+      renderStatusSidebar();
+      refreshStatuses();
+      return;
+    }
     chatView.hidden = true;
+    if (statusView) statusView.hidden = true;
     csView.hidden = false;
     const meta = NAV_TAB_META[navTab];
     if (meta) {
@@ -1732,6 +1758,606 @@
     btn.addEventListener("click", () => setNavTab(btn.dataset.navTab));
   });
   $("btn-back-to-chat")?.addEventListener("click", () => setNavTab("chat"));
+
+  // --- 24h Ephemeral Status Feature (Text, Photos, Videos · max 10 active) ---
+  function buildStatusRingSVG(count, unviewed) {
+    if (!count || count <= 0) return "";
+    const n = Math.min(count, 10);
+    const r = 23;
+    const circ = 2 * Math.PI * r;
+    let dashAttr = "";
+    if (n > 1) {
+      const gap = 4.5;
+      const seg = Math.max(4, (circ - n * gap) / n);
+      dashAttr = `stroke-dasharray="${seg.toFixed(2)} ${gap.toFixed(2)}"`;
+    }
+    return `<svg class="status-ring-svg ${unviewed ? "unviewed" : "viewed"}" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="${r}" ${dashAttr}/></svg>`;
+  }
+
+  function formatStatusExpiry(expiresAt) {
+    const msLeft = new Date(expiresAt).getTime() - Date.now();
+    if (msLeft <= 0) return I18N.t("statusExpiresSoon");
+    const hrs = Math.floor(msLeft / 3600000);
+    if (hrs < 1) return I18N.t("statusExpiresSoon");
+    return I18N.t("statusExpiresIn").replace("{h}", String(hrs));
+  }
+
+  function formatStatusCountLabel(n) {
+    return n === 1
+      ? I18N.t("statusUpdatesOne")
+      : I18N.t("statusUpdatesMany").replace("{n}", String(n));
+  }
+
+  function formatStatusViews(n) {
+    return n === 1
+      ? I18N.t("statusViewsOne")
+      : I18N.t("statusViewsMany").replace("{n}", String(n));
+  }
+
+  function updateRailStatusDot() {
+    const dot = $("rail-status-dot");
+    if (!dot) return;
+    const hasUnviewed = (statusState.groups || []).some((g) => g.hasUnviewed);
+    dot.hidden = !hasUnviewed;
+  }
+
+  async function refreshStatuses() {
+    if (!me) return;
+    try {
+      const res = await api("/api/statuses");
+      statusState = {
+        myStatuses: res.myStatuses || [],
+        groups: res.groups || [],
+        maxPerUser: res.maxPerUser || 10,
+        ttlHours: res.ttlHours || 24,
+      };
+      updateRailStatusDot();
+      renderStatusSidebar();
+      if (statusViewer) {
+        // Refresh view count in open viewer if watching own status
+        const curList = statusViewer.lists[statusViewer.listIdx];
+        if (curList?.isMine) {
+          const curItem = curList.statuses[statusViewer.itemIdx];
+          const updated = statusState.myStatuses.find((s) => s.id === curItem?.id);
+          if (updated && $("sv-views")) {
+            curItem.viewCount = updated.viewCount || 0;
+            $("sv-views").textContent = formatStatusViews(curItem.viewCount);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  function renderStatusSidebar() {
+    const myCard = $("status-my-card");
+    if (!myCard || !me) return;
+    const myList = statusState.myStatuses || [];
+    const maxN = statusState.maxPerUser || 10;
+
+    const quotaPill = $("status-quota-pill");
+    if (quotaPill) quotaPill.textContent = `${myList.length} / ${maxN}`;
+
+    // My Avatar + segmented ring (if active) + "+" badge
+    const wrap = $("status-my-avatar-wrap");
+    wrap.querySelectorAll(".status-ring-svg").forEach((el) => el.remove());
+    if (myList.length > 0) {
+      wrap.insertAdjacentHTML("afterbegin", buildStatusRingSVG(myList.length, true));
+    }
+    renderAvatar($("status-my-avatar"), me, false);
+
+    const plusBtn = $("btn-add-status-plus");
+    if (plusBtn) {
+      plusBtn.disabled = myList.length >= maxN;
+      plusBtn.title = myList.length >= maxN ? I18N.t("statusLimitReached") : I18N.t("statusAdd");
+    }
+
+    const sub = $("status-my-sub");
+    if (myList.length === 0) {
+      sub.textContent = I18N.t("statusTapToAdd");
+    } else {
+      const latest = myList[myList.length - 1];
+      sub.textContent = `${formatStatusCountLabel(myList.length)} · ${fmtClock(latest.createdAt)}`;
+    }
+
+    // Other avatars who currently have an active 24h status
+    const listEl = $("status-list");
+    listEl.innerHTML = "";
+    const groups = statusState.groups || [];
+    if (!groups.length) {
+      listEl.innerHTML = `<div class="list-empty">${escapeHtml(I18N.t("statusNoOthers"))}</div>`;
+      return;
+    }
+
+    const recent = groups.filter((g) => g.hasUnviewed);
+    const viewed = groups.filter((g) => !g.hasUnviewed);
+
+    const appendSection = (labelKey, arr) => {
+      if (!arr.length) return;
+      const hdr = document.createElement("div");
+      hdr.className = "list-section-label";
+      hdr.textContent = I18N.t(labelKey);
+      listEl.appendChild(hdr);
+
+      for (const grp of arr) {
+        const latest = grp.statuses[grp.statuses.length - 1];
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "status-user-row";
+
+        let thumbHtml = "";
+        if (latest.kind === "image" && latest.mediaUrl) {
+          thumbHtml = `<div class="status-mini-thumb"><img src="${escapeHtml(latest.mediaUrl)}" alt="" /></div>`;
+        } else if (latest.kind === "video") {
+          thumbHtml = `<div class="status-mini-thumb bg-midnight">🎬</div>`;
+        } else {
+          const bgCls = /^bg-[a-z]+$/.test("bg-" + (latest.bg || "emerald")) ? "bg-" + (latest.bg || "emerald") : "bg-emerald";
+          thumbHtml = `<div class="status-mini-thumb ${bgCls}">Aa</div>`;
+        }
+
+        btn.innerHTML = `
+          <div class="status-avatar-wrap">
+            ${buildStatusRingSVG(grp.statuses.length, grp.hasUnviewed)}
+            <div class="avatar md"></div>
+          </div>
+          <div class="status-row-body">
+            <strong>${escapeHtml(grp.user.nickname)}</strong>
+            <span class="muted">${escapeHtml(formatStatusCountLabel(grp.statuses.length))} · ${escapeHtml(fmtClock(grp.latestAt))}</span>
+          </div>
+          ${thumbHtml}
+        `;
+        renderAvatar(btn.querySelector(".avatar"), grp.user, false);
+        btn.addEventListener("click", () => openStatusViewerForUser(grp.user.id));
+        listEl.appendChild(btn);
+      }
+    };
+
+    appendSection("statusRecent", recent);
+    appendSection("statusViewed", viewed);
+  }
+
+  $("btn-add-status-plus")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openStatusComposer();
+  });
+  $("status-my-card")?.addEventListener("click", () => {
+    if ((statusState.myStatuses || []).length > 0) {
+      openStatusViewerForMine();
+    } else {
+      openStatusComposer();
+    }
+  });
+  $("status-my-card")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      $("status-my-card").click();
+    }
+  });
+
+  // --- Add Status Composer ---
+  function clearStatusComposeMedia() {
+    statusComposeFile = null;
+    if (statusComposePreviewUrl) {
+      try { URL.revokeObjectURL(statusComposePreviewUrl); } catch {}
+      statusComposePreviewUrl = "";
+    }
+    const prev = $("status-media-preview");
+    if (prev) {
+      prev.innerHTML = "";
+      prev.hidden = true;
+    }
+    const ph = $("status-media-placeholder");
+    if (ph) ph.hidden = false;
+    const inp = $("status-media-input");
+    if (inp) inp.value = "";
+  }
+
+  function setStatusComposeMode(mode) {
+    statusComposeMode = mode === "media" ? "media" : "text";
+    document.querySelectorAll(".status-mode-btn").forEach((b) => {
+      const on = b.dataset.statusMode === statusComposeMode;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", String(on));
+    });
+    $("status-text-pane").hidden = statusComposeMode !== "text";
+    $("status-media-pane").hidden = statusComposeMode !== "media";
+    showErr($("status-compose-err"), "");
+  }
+
+  function setStatusComposeBg(bg) {
+    statusComposeBg = bg || "emerald";
+    const stage = $("status-text-stage");
+    stage.className = "status-text-stage bg-" + statusComposeBg;
+    document.querySelectorAll(".status-bg-swatch").forEach((s) => {
+      s.classList.toggle("active", s.dataset.statusBg === statusComposeBg);
+    });
+  }
+
+  function attachStatusMediaFile(file) {
+    if (!file) return;
+    if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) {
+      showErr($("status-compose-err"), "Please choose an image or video file.");
+      return;
+    }
+    if (file.size > 32 * 1024 * 1024) {
+      showErr($("status-compose-err"), "File exceeds 32 MiB limit.");
+      return;
+    }
+    clearStatusComposeMedia();
+    statusComposeFile = file;
+    statusComposePreviewUrl = URL.createObjectURL(file);
+    const prev = $("status-media-preview");
+    if (file.type.startsWith("video/")) {
+      prev.innerHTML = `<video src="${statusComposePreviewUrl}" controls muted playsinline></video>`;
+    } else {
+      prev.innerHTML = `<img src="${statusComposePreviewUrl}" alt="Status preview" />`;
+    }
+    prev.hidden = false;
+    $("status-media-placeholder").hidden = true;
+    showErr($("status-compose-err"), "");
+  }
+
+  function openStatusComposer() {
+    const count = (statusState.myStatuses || []).length;
+    const maxN = statusState.maxPerUser || 10;
+    if (count >= maxN) {
+      showToast(I18N.t("statusLimitReached"));
+      return;
+    }
+    $("status-text-input").value = "";
+    $("status-caption-input").value = "";
+    clearStatusComposeMedia();
+    setStatusComposeMode("text");
+    setStatusComposeBg("emerald");
+    $("status-compose-quota").textContent = I18N.t("statusActiveCount")
+      .replace("{n}", String(count))
+      .replace("{max}", String(maxN));
+    showErr($("status-compose-err"), "");
+    $("status-compose-dialog").showModal();
+    setTimeout(() => $("status-text-input")?.focus(), 40);
+  }
+
+  document.querySelectorAll(".status-mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setStatusComposeMode(btn.dataset.statusMode));
+  });
+  document.querySelectorAll(".status-bg-swatch").forEach((btn) => {
+    btn.addEventListener("click", () => setStatusComposeBg(btn.dataset.statusBg));
+  });
+  $("btn-status-pick-file")?.addEventListener("click", () => $("status-media-input")?.click());
+  $("status-media-drop")?.addEventListener("click", () => {
+    if (!statusComposeFile) $("status-media-input")?.click();
+  });
+  $("status-media-drop")?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    $("status-media-drop").classList.add("drag");
+  });
+  $("status-media-drop")?.addEventListener("dragleave", () => {
+    $("status-media-drop").classList.remove("drag");
+  });
+  $("status-media-drop")?.addEventListener("drop", (e) => {
+    e.preventDefault();
+    $("status-media-drop").classList.remove("drag");
+    const f = e.dataTransfer?.files?.[0];
+    if (f) attachStatusMediaFile(f);
+  });
+  $("status-media-input")?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (f) attachStatusMediaFile(f);
+  });
+
+  $("status-compose-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showErr($("status-compose-err"), "");
+    const btn = $("btn-status-submit");
+    const origText = btn.textContent;
+    try {
+      if (statusComposeMode === "text") {
+        const text = $("status-text-input").value.trim();
+        if (!text) {
+          showErr($("status-compose-err"), "Please enter status text.");
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = I18N.t("statusPosting");
+        await api("/api/statuses", {
+          method: "POST",
+          body: JSON.stringify({ kind: "text", text, bg: statusComposeBg }),
+        });
+      } else {
+        if (!statusComposeFile) {
+          showErr($("status-compose-err"), "Please choose a photo or video.");
+          return;
+        }
+        const kind = statusComposeFile.type.startsWith("video/") ? "video" : "image";
+        const fd = new FormData();
+        fd.append("kind", kind);
+        fd.append("text", $("status-caption-input").value.trim());
+        fd.append("file", statusComposeFile);
+        btn.disabled = true;
+        btn.textContent = I18N.t("statusPosting");
+        await api("/api/statuses", { method: "POST", body: fd });
+      }
+      clearStatusComposeMedia();
+      $("status-compose-dialog").close();
+      await refreshStatuses();
+    } catch (err) {
+      showErr($("status-compose-err"), err.message || "Could not post status");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  });
+
+  // --- Full-Screen Status Story Viewer ---
+  function stopStatusProgressTimer() {
+    if (statusViewer?.rafId) {
+      cancelAnimationFrame(statusViewer.rafId);
+      statusViewer.rafId = null;
+    }
+    if (statusViewer?.videoEl) {
+      try { statusViewer.videoEl.pause(); } catch {}
+    }
+  }
+
+  function closeStatusViewer() {
+    stopStatusProgressTimer();
+    statusViewer = null;
+    const el = $("status-viewer");
+    if (el) el.hidden = true;
+    const content = $("sv-content");
+    if (content) content.innerHTML = "";
+  }
+
+  function openStatusViewerForMine() {
+    if (!statusState.myStatuses.length || !me) return;
+    const lists = [{ user: me, statuses: statusState.myStatuses.slice(), isMine: true }];
+    openStatusViewer(lists, 0, 0);
+  }
+
+  function openStatusViewerForUser(userId) {
+    const groups = statusState.groups || [];
+    const idx = groups.findIndex((g) => g.user.id === userId);
+    if (idx < 0) return;
+    const lists = groups.map((g) => ({ user: g.user, statuses: g.statuses.slice(), isMine: false }));
+    const firstUnviewed = lists[idx].statuses.findIndex((s) => !s.viewed);
+    openStatusViewer(lists, idx, firstUnviewed >= 0 ? firstUnviewed : 0);
+  }
+
+  function openStatusViewer(lists, listIdx, itemIdx) {
+    stopStatusProgressTimer();
+    statusViewer = {
+      lists,
+      listIdx,
+      itemIdx,
+      paused: false,
+      rafId: null,
+      startedAt: 0,
+      elapsedMs: 0,
+      durationMs: 6000,
+      videoEl: null,
+    };
+    $("status-viewer").hidden = false;
+    showCurrentStatusSlide();
+  }
+
+  function stepStatusSlide(delta) {
+    if (!statusViewer) return;
+    const curList = statusViewer.lists[statusViewer.listIdx];
+    const nextItem = statusViewer.itemIdx + delta;
+    if (nextItem >= 0 && nextItem < curList.statuses.length) {
+      statusViewer.itemIdx = nextItem;
+      showCurrentStatusSlide();
+      return;
+    }
+    const nextList = statusViewer.listIdx + (delta > 0 ? 1 : -1);
+    if (nextList >= 0 && nextList < statusViewer.lists.length) {
+      statusViewer.listIdx = nextList;
+      statusViewer.itemIdx = delta > 0 ? 0 : statusViewer.lists[nextList].statuses.length - 1;
+      showCurrentStatusSlide();
+      return;
+    }
+    if (delta > 0) closeStatusViewer();
+  }
+
+  function startStatusSlideTimer() {
+    if (!statusViewer) return;
+    stopStatusProgressTimer();
+    const fill = document.querySelector(`#sv-progress .sv-bar[data-idx="${statusViewer.itemIdx}"] .sv-bar-fill`);
+    if (statusViewer.videoEl) {
+      const vid = statusViewer.videoEl;
+      if (!statusViewer.paused) {
+        vid.play().catch(() => {});
+      }
+      const tickVideo = () => {
+        if (!statusViewer || statusViewer.videoEl !== vid) return;
+        if (vid.duration && isFinite(vid.duration) && fill) {
+          fill.style.width = `${Math.min(100, (vid.currentTime / vid.duration) * 100)}%`;
+        }
+        statusViewer.rafId = requestAnimationFrame(tickVideo);
+      };
+      statusViewer.rafId = requestAnimationFrame(tickVideo);
+      return;
+    }
+    if (statusViewer.paused) return;
+    statusViewer.startedAt = performance.now();
+    const tick = (t) => {
+      if (!statusViewer || statusViewer.paused) return;
+      const total = statusViewer.elapsedMs + (t - statusViewer.startedAt);
+      const pct = Math.min(100, (total / statusViewer.durationMs) * 100);
+      if (fill) fill.style.width = `${pct}%`;
+      if (total >= statusViewer.durationMs) {
+        stepStatusSlide(1);
+        return;
+      }
+      statusViewer.rafId = requestAnimationFrame(tick);
+    };
+    statusViewer.rafId = requestAnimationFrame(tick);
+  }
+
+  function showCurrentStatusSlide() {
+    if (!statusViewer) return;
+    stopStatusProgressTimer();
+    const curList = statusViewer.lists[statusViewer.listIdx];
+    const item = curList?.statuses?.[statusViewer.itemIdx];
+    if (!item) {
+      closeStatusViewer();
+      return;
+    }
+
+    statusViewer.paused = false;
+    statusViewer.elapsedMs = 0;
+    statusViewer.durationMs = 6000;
+    statusViewer.videoEl = null;
+    $("sv-pause").textContent = "⏸";
+
+    // Segmented top progress bars
+    const prog = $("sv-progress");
+    prog.innerHTML = curList.statuses.map((_, i) =>
+      `<div class="sv-bar ${i < statusViewer.itemIdx ? "done" : ""}" data-idx="${i}"><div class="sv-bar-fill"></div></div>`
+    ).join("");
+
+    // Header
+    renderAvatar($("sv-avatar"), curList.user, false);
+    $("sv-name").textContent = curList.isMine ? I18N.t("statusMyStatus") : curList.user.nickname;
+    $("sv-time").textContent = `${fmtClock(item.createdAt)} · ${formatStatusExpiry(item.expiresAt)}`;
+    $("sv-delete").hidden = !curList.isMine;
+
+    // Prev / Next arrow states
+    $("sv-prev").disabled = statusViewer.listIdx === 0 && statusViewer.itemIdx === 0;
+    $("sv-next").disabled = statusViewer.listIdx === statusViewer.lists.length - 1 && statusViewer.itemIdx === curList.statuses.length - 1;
+
+    // Content
+    const content = $("sv-content");
+    content.innerHTML = "";
+    const capEl = $("sv-caption");
+    if (item.kind === "text") {
+      const bgCls = /^bg-[a-z]+$/.test("bg-" + (item.bg || "emerald")) ? "bg-" + (item.bg || "emerald") : "bg-emerald";
+      const card = document.createElement("div");
+      card.className = `sv-text-card ${bgCls}`;
+      card.textContent = item.text || "";
+      content.appendChild(card);
+      capEl.hidden = true;
+      capEl.textContent = "";
+    } else if (item.kind === "image") {
+      const img = document.createElement("img");
+      img.src = item.mediaUrl;
+      img.alt = item.text || "Status photo";
+      content.appendChild(img);
+      capEl.hidden = !item.text;
+      capEl.textContent = item.text || "";
+    } else if (item.kind === "video") {
+      const vid = document.createElement("video");
+      vid.src = item.mediaUrl;
+      vid.playsInline = true;
+      vid.autoplay = true;
+      vid.controls = true;
+      vid.addEventListener("ended", () => {
+        if (statusViewer && statusViewer.videoEl === vid) stepStatusSlide(1);
+      });
+      content.appendChild(vid);
+      statusViewer.videoEl = vid;
+      capEl.hidden = !item.text;
+      capEl.textContent = item.text || "";
+    }
+
+    // Footer actions
+    const viewsEl = $("sv-views");
+    const addMoreBtn = $("sv-add-more");
+    const replyBtn = $("sv-reply");
+    if (curList.isMine) {
+      viewsEl.hidden = false;
+      viewsEl.textContent = formatStatusViews(item.viewCount || 0);
+      addMoreBtn.hidden = (statusState.myStatuses || []).length >= (statusState.maxPerUser || 10);
+      replyBtn.hidden = true;
+    } else {
+      viewsEl.hidden = true;
+      addMoreBtn.hidden = true;
+      replyBtn.hidden = false;
+    }
+
+    // Mark as viewed on server if another user's unviewed status
+    if (!curList.isMine && !item.viewed) {
+      item.viewed = true;
+      const g = (statusState.groups || []).find((x) => x.user.id === curList.user.id);
+      if (g) {
+        const s = g.statuses.find((x) => x.id === item.id);
+        if (s) s.viewed = true;
+        g.hasUnviewed = g.statuses.some((x) => !x.viewed);
+      }
+      updateRailStatusDot();
+      renderStatusSidebar();
+      api(`/api/statuses/${encodeURIComponent(item.id)}/view`, { method: "POST" }).catch(() => {});
+    }
+
+    startStatusSlideTimer();
+  }
+
+  $("sv-close")?.addEventListener("click", closeStatusViewer);
+  $("sv-backdrop")?.addEventListener("click", closeStatusViewer);
+  $("sv-prev")?.addEventListener("click", () => stepStatusSlide(-1));
+  $("sv-next")?.addEventListener("click", () => stepStatusSlide(1));
+  $("sv-tap-left")?.addEventListener("click", () => stepStatusSlide(-1));
+  $("sv-tap-right")?.addEventListener("click", () => stepStatusSlide(1));
+  $("sv-pause")?.addEventListener("click", () => {
+    if (!statusViewer) return;
+    statusViewer.paused = !statusViewer.paused;
+    $("sv-pause").textContent = statusViewer.paused ? "▶" : "⏸";
+    if (statusViewer.paused) {
+      if (statusViewer.videoEl) {
+        try { statusViewer.videoEl.pause(); } catch {}
+      } else {
+        statusViewer.elapsedMs += performance.now() - statusViewer.startedAt;
+      }
+      if (statusViewer.rafId) {
+        cancelAnimationFrame(statusViewer.rafId);
+        statusViewer.rafId = null;
+      }
+    } else {
+      startStatusSlideTimer();
+    }
+  });
+  $("sv-delete")?.addEventListener("click", async () => {
+    if (!statusViewer) return;
+    const curList = statusViewer.lists[statusViewer.listIdx];
+    const item = curList?.statuses?.[statusViewer.itemIdx];
+    if (!curList?.isMine || !item) return;
+    if (!confirm(I18N.t("statusDeleteConfirm"))) return;
+    try {
+      await api(`/api/statuses/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      curList.statuses.splice(statusViewer.itemIdx, 1);
+      await refreshStatuses();
+      if (curList.statuses.length === 0) {
+        closeStatusViewer();
+      } else {
+        statusViewer.itemIdx = Math.min(statusViewer.itemIdx, curList.statuses.length - 1);
+        showCurrentStatusSlide();
+      }
+    } catch (err) {
+      showToast(err.message || "Could not delete status");
+    }
+  });
+  $("sv-add-more")?.addEventListener("click", () => {
+    closeStatusViewer();
+    openStatusComposer();
+  });
+  $("sv-reply")?.addEventListener("click", () => {
+    if (!statusViewer) return;
+    const uid = statusViewer.lists[statusViewer.listIdx]?.user?.id;
+    closeStatusViewer();
+    if (uid) {
+      setNavTab("chat");
+      startDMWith(uid);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!statusViewer) return;
+    if (e.key === "Escape") closeStatusViewer();
+    else if (e.key === "ArrowRight") stepStatusSlide(1);
+    else if (e.key === "ArrowLeft") stepStatusSlide(-1);
+    else if (e.key === " ") {
+      e.preventDefault();
+      $("sv-pause")?.click();
+    }
+  });
 
   $("search-input").addEventListener("input", (e) => {
     searchQuery = e.target.value;

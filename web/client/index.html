@@ -131,6 +131,7 @@
         <button type="button" class="nav-rail-btn" data-nav-tab="status" role="tab" aria-selected="false" data-i18n-title="navStatus" title="Status">
           <span class="nav-rail-ico">
             <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" stroke-dasharray="15 4.5"/><circle cx="12" cy="12" r="3.2" fill="currentColor" stroke="none"/></svg>
+            <span id="rail-status-dot" class="rail-dot" hidden></span>
           </span>
           <span class="nav-rail-label" data-i18n="navStatus">Status</span>
         </button>
@@ -201,6 +202,26 @@
         </nav>
 
         <div id="chat-list" class="list-pane"></div>
+      </div>
+
+      <div id="sidebar-status-view" class="sidebar-status-view" hidden>
+        <div class="status-pane-head">
+          <h3 data-i18n="navStatus">Status</h3>
+          <span id="status-quota-pill" class="status-quota-pill">0 / 10</span>
+        </div>
+
+        <div id="status-my-card" class="status-my-card" role="button" tabindex="0">
+          <div id="status-my-avatar-wrap" class="status-avatar-wrap">
+            <div id="status-my-avatar" class="avatar md"></div>
+            <button type="button" id="btn-add-status-plus" class="status-plus-badge" aria-label="Add status" data-i18n-title="statusAdd" title="Add status">+</button>
+          </div>
+          <div class="status-row-body">
+            <strong data-i18n="statusMyStatus">My Status</strong>
+            <span id="status-my-sub" class="muted" data-i18n="statusTapToAdd">Tap + to add a status · 24h</span>
+          </div>
+        </div>
+
+        <div id="status-list" class="list-pane status-list"></div>
       </div>
 
       <div id="sidebar-coming-soon" class="sidebar-coming-soon" hidden>
@@ -714,6 +735,96 @@
       </div>
     </div>
   </dialog>
+
+  <!-- MODAL: ADD STATUS (TEXT / PHOTO / VIDEO · 24H · UP TO 10) -->
+  <dialog id="status-compose-dialog" class="modal">
+    <form id="status-compose-form" class="modal-card status-compose-card" method="dialog">
+      <div class="modal-head">
+        <h3 data-i18n="statusAddTitle">Add Status</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+
+      <div class="status-mode-tabs" role="tablist">
+        <button type="button" class="status-mode-btn active" data-status-mode="text" role="tab" aria-selected="true" data-i18n="statusModeText">Aa Text</button>
+        <button type="button" class="status-mode-btn" data-status-mode="media" role="tab" aria-selected="false" data-i18n="statusModeMedia">🖼️ Photo / Video</button>
+      </div>
+
+      <div id="status-text-pane" class="status-compose-pane">
+        <div id="status-text-stage" class="status-text-stage bg-emerald">
+          <textarea id="status-text-input" rows="5" maxlength="700" data-i18n-placeholder="statusTextPlaceholder" placeholder="Write a status update…"></textarea>
+        </div>
+        <div class="status-bg-picker" role="radiogroup" aria-label="Background colour">
+          <button type="button" class="status-bg-swatch active bg-emerald" data-status-bg="emerald" title="Emerald"></button>
+          <button type="button" class="status-bg-swatch bg-midnight" data-status-bg="midnight" title="Midnight"></button>
+          <button type="button" class="status-bg-swatch bg-ocean" data-status-bg="ocean" title="Ocean"></button>
+          <button type="button" class="status-bg-swatch bg-sunset" data-status-bg="sunset" title="Sunset"></button>
+          <button type="button" class="status-bg-swatch bg-violet" data-status-bg="violet" title="Violet"></button>
+          <button type="button" class="status-bg-swatch bg-crimson" data-status-bg="crimson" title="Crimson"></button>
+        </div>
+      </div>
+
+      <div id="status-media-pane" class="status-compose-pane" hidden>
+        <input id="status-media-input" type="file" accept="image/*,video/*" hidden />
+        <div id="status-media-drop" class="status-media-drop" role="button" tabindex="0">
+          <div id="status-media-placeholder" class="status-media-placeholder">
+            <span class="status-drop-ico">📷 🎬</span>
+            <strong data-i18n="statusPickMedia">Choose a photo or video</strong>
+            <span class="muted" data-i18n="statusPickMediaSub">JPEG, PNG, WebP, GIF, MP4, WebM, MOV · max 32 MiB</span>
+          </div>
+          <div id="status-media-preview" class="status-media-preview" hidden></div>
+        </div>
+        <div class="status-media-actions">
+          <button type="button" id="btn-status-pick-file" class="btn ghost sm" data-i18n="statusChangeFile">Choose file</button>
+          <input id="status-caption-input" type="text" maxlength="300" data-i18n-placeholder="statusCaptionPlaceholder" placeholder="Add an optional caption…" />
+        </div>
+      </div>
+
+      <div class="status-compose-meta">
+        <span id="status-compose-quota" class="muted">0 / 10 active · 24h</span>
+      </div>
+      <p id="status-compose-err" class="form-error" hidden></p>
+
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
+        <button type="submit" id="btn-status-submit" class="btn primary" data-i18n="statusPost">Post Status</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- FULL-SCREEN STATUS STORY VIEWER -->
+  <div id="status-viewer" class="status-viewer" hidden role="dialog" aria-modal="true" aria-label="Status viewer">
+    <div class="sv-backdrop" id="sv-backdrop"></div>
+    <button type="button" id="sv-prev" class="sv-nav sv-prev" aria-label="Previous status">‹</button>
+    <div class="sv-frame">
+      <div id="sv-progress" class="sv-progress"></div>
+      <header class="sv-header">
+        <div id="sv-avatar" class="avatar sm"></div>
+        <div class="sv-author">
+          <strong id="sv-name"></strong>
+          <span id="sv-time" class="sv-time"></span>
+        </div>
+        <div class="sv-head-actions">
+          <button type="button" id="sv-pause" class="icon-btn xs sv-btn" title="Pause / Resume">⏸</button>
+          <button type="button" id="sv-delete" class="icon-btn xs sv-btn" hidden data-i18n-title="delete" title="Delete">🗑️</button>
+          <button type="button" id="sv-close" class="icon-btn xs sv-btn" aria-label="Close">✕</button>
+        </div>
+      </header>
+      <div id="sv-stage" class="sv-stage">
+        <div id="sv-tap-left" class="sv-tap sv-tap-left"></div>
+        <div id="sv-tap-right" class="sv-tap sv-tap-right"></div>
+        <div id="sv-content" class="sv-content"></div>
+      </div>
+      <footer id="sv-footer" class="sv-footer">
+        <p id="sv-caption" class="sv-caption" hidden></p>
+        <div class="sv-footer-bar">
+          <span id="sv-views" class="sv-views" hidden></span>
+          <button type="button" id="sv-add-more" class="btn ghost sm sv-action-btn" hidden data-i18n="statusAddMore">+ Add Status</button>
+          <button type="button" id="sv-reply" class="btn primary sm sv-action-btn" hidden data-i18n="statusReplyInChat">Reply in Chat</button>
+        </div>
+      </footer>
+    </div>
+    <button type="button" id="sv-next" class="sv-nav sv-next" aria-label="Next status">›</button>
+  </div>
 
   <!-- COLOUR MODEL / THEME MENU POPOVER -->
   <div id="theme-menu" class="theme-menu" hidden role="menu" aria-label="Colour model">

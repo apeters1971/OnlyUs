@@ -100,6 +100,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/conversations/{id}/media/{mediaId}", s.handleGetMedia)
 	mux.HandleFunc("POST /api/transcribe", s.handleTranscribe)
 	mux.HandleFunc("GET /api/link-preview", s.handleLinkPreview)
+	mux.HandleFunc("GET /api/statuses", s.handleListStatuses)
+	mux.HandleFunc("POST /api/statuses", s.handleCreateStatus)
+	mux.HandleFunc("GET /api/statuses/{id}/media", s.handleGetStatusMedia)
+	mux.HandleFunc("POST /api/statuses/{id}/view", s.handleViewStatus)
+	mux.HandleFunc("DELETE /api/statuses/{id}", s.handleDeleteStatus)
 	mux.HandleFunc("GET /api/ai/status", s.handleAIStatus)
 	mux.HandleFunc("POST /api/ai/assist", s.handleAIAssist)
 
