@@ -46,7 +46,8 @@
   let draftPreviewPromise = null;
   let typingPeers = new Map(); // convId -> Map<userId, { userId, charCount, direct, updatedAt, timer }>
   let peerReadAt = new Map();  // convId -> ISO string
-  let sideTab = "chats";
+  let sideTab = "all";
+  let favoriteConvIds = new Set();
   let searchQuery = "";
   let replyToMsg = null;
   let editingMsg = null;
@@ -262,6 +263,7 @@
     I18N.setLang(b.dataset.lang);
     renderSidebar();
     if (activeConvId) {
+      updateHeaderFavorite();
       updateHeaderTransport();
       renderMessages(false);
     }
@@ -622,6 +624,7 @@
       }
     }
     typingPeers.clear();
+    favoriteConvIds.clear();
     P2P.closeAll();
     if (ws) { try { ws.close(); } catch {} ws = null; }
     CRYPTO.clearCache();
@@ -759,6 +762,7 @@
   function enterApp() {
     $("auth-view").hidden = true;
     $("app-view").hidden = false;
+    loadFavoriteConvs();
     paintMe();
     renderSidebar();
     initP2P();
@@ -1438,6 +1442,62 @@
     } catch {}
   }
 
+  // --- Favorite (Starred) Chats (stored privately per user on device) ---
+  function favStorageKey() {
+    return `directapp:favorites:${me?.id || "anon"}`;
+  }
+
+  function loadFavoriteConvs() {
+    favoriteConvIds = new Set();
+    try {
+      const raw = localStorage.getItem(favStorageKey());
+      const arr = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(arr)) {
+        for (const id of arr) {
+          if (typeof id === "string" && id) favoriteConvIds.add(id);
+        }
+      }
+    } catch {}
+  }
+
+  function saveFavoriteConvs() {
+    try {
+      localStorage.setItem(favStorageKey(), JSON.stringify(Array.from(favoriteConvIds)));
+    } catch {}
+  }
+
+  function isFavoriteConv(convId) {
+    return Boolean(convId && favoriteConvIds.has(convId));
+  }
+
+  function updateHeaderFavorite() {
+    const btn = $("btn-fav-chat");
+    if (!btn) return;
+    const starred = isFavoriteConv(activeConvId);
+    btn.textContent = starred ? "★" : "☆";
+    btn.classList.toggle("starred", starred);
+    btn.setAttribute("aria-pressed", String(starred));
+    const label = starred ? I18N.t("unstarChat") : I18N.t("starChat");
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+  }
+
+  function toggleFavoriteConv(convId) {
+    if (!convId) return;
+    if (favoriteConvIds.has(convId)) {
+      favoriteConvIds.delete(convId);
+    } else {
+      favoriteConvIds.add(convId);
+    }
+    saveFavoriteConvs();
+    updateHeaderFavorite();
+    renderSidebar();
+  }
+
+  $("btn-fav-chat")?.addEventListener("click", () => {
+    if (activeConvId) toggleFavoriteConv(activeConvId);
+  });
+
   // --- Sidebar Rendering ---
   function previewText(msg) {
     if (!msg) return "";
@@ -1453,31 +1513,40 @@
 
   function renderSidebar() {
     const q = searchQuery.trim().toLowerCase();
-    // Unread total
+    // Unread & Favorites badges
     const unreadSum = conversations.reduce((s, c) => s + (c.unreadCount || 0), 0);
     $("total-unread").textContent = String(unreadSum);
     $("total-unread").hidden = unreadSum === 0;
-    $("contacts-count").textContent = String(contacts.length);
 
-    // Chat list
+    const favCount = conversations.filter((c) => isFavoriteConv(c.id)).length;
+    const favBadge = $("favorites-count");
+    if (favBadge) {
+      favBadge.textContent = String(favCount);
+      favBadge.hidden = favCount === 0;
+    }
+
+    // Filtered chat list (All | Unread | Favorites | Groups)
     const chatList = $("chat-list");
     chatList.innerHTML = "";
     const filteredConvs = conversations.filter((c) => {
+      if (sideTab === "unread" && !(c.unreadCount > 0)) return false;
+      if (sideTab === "favorites" && !isFavoriteConv(c.id)) return false;
+      if (sideTab === "groups" && !isGroupConv(c)) return false;
       if (!q) return true;
       const title = convTitle(c).toLowerCase();
       const handle = (c.peer?.handle || "").toLowerCase();
       const memberMatch = (c.members || []).some((m) => (m.nickname || "").toLowerCase().includes(q));
       return title.includes(q) || handle.includes(q) || memberMatch || previewText(c.lastMessage).toLowerCase().includes(q);
     });
-    if (!filteredConvs.length) {
-      chatList.innerHTML = `<div class="list-empty">${escapeHtml(I18N.t("noChats"))}</div>`;
-    }
+
     for (const c of filteredConvs) {
       const grp = isGroupConv(c);
       const p = c.peer || { id: c.id, nickname: c.title || "Group" };
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "conv-item" + (c.id === activeConvId ? " active" : "");
+      const starred = isFavoriteConv(c.id);
+      const row = document.createElement("div");
+      row.setAttribute("role", "button");
+      row.tabIndex = 0;
+      row.className = "conv-item" + (c.id === activeConvId ? " active" : "");
       const typingPreview = formatTypingSummary(c.id, true);
       const isTyping = typingPreview.length > 0;
       let prev = "";
@@ -1494,7 +1563,8 @@
         prev = p.bio || "@" + p.handle;
       }
       const tpBadge = c.p2pOnly ? "🛡️ " : (c.lastMessage?.transport === "p2p" ? "⚡ " : "");
-      btn.innerHTML = `
+      const starLabel = starred ? I18N.t("unstarChat") : I18N.t("starChat");
+      row.innerHTML = `
         <div class="avatar md"></div>
         <div class="conv-body">
           <div class="conv-top">
@@ -1508,57 +1578,92 @@
           </div>
           <div class="conv-bottom">
             <span class="conv-preview ${isTyping ? "typing" : ""}">${isTyping ? escapeHtml(prev) : escapeHtml(tpBadge + prev)}</span>
-            ${c.unreadCount > 0 ? `<span class="badge">${c.unreadCount}</span>` : ""}
+            <span class="conv-bottom-right">
+              <button type="button" class="conv-star-btn ${starred ? "starred" : ""}" aria-label="${escapeHtml(starLabel)}" aria-pressed="${starred}" title="${escapeHtml(starLabel)}">${starred ? "★" : "☆"}</button>
+              ${c.unreadCount > 0 ? `<span class="badge">${c.unreadCount}</span>` : ""}
+            </span>
           </div>
         </div>`;
-      renderConvAvatar(btn.querySelector(".avatar"), c, true);
-      btn.addEventListener("click", () => openConversation(c.id));
-      chatList.appendChild(btn);
+      renderConvAvatar(row.querySelector(".avatar"), c, true);
+      const starBtn = row.querySelector(".conv-star-btn");
+      starBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleFavoriteConv(c.id);
+      });
+      row.addEventListener("click", () => openConversation(c.id));
+      row.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openConversation(c.id);
+        }
+      });
+      chatList.appendChild(row);
     }
 
-    // Contacts list
-    const contactList = $("contact-list");
-    contactList.innerHTML = "";
-    const filteredContacts = contacts.filter((p) => {
-      if (!q) return true;
-      return (p.nickname || "").toLowerCase().includes(q) ||
-        (p.handle || "").toLowerCase().includes(q) ||
-        (p.bio || "").toLowerCase().includes(q);
-    });
-    for (const p of filteredContacts) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "conv-item";
-      btn.innerHTML = `
-        <div class="avatar md"></div>
-        <div class="conv-body">
-          <div class="conv-top">
-            <div class="conv-title-wrap">
-              <span class="conv-name">${escapeHtml(p.nickname)}</span>
-              ${p.isDemo ? '<span class="demo-tag">Demo</span>' : ""}
-            </div>
-            <span class="conv-time">${p.online || p.isDemo ? I18N.t("online") : I18N.t("offline")}</span>
-          </div>
-          <div class="conv-bottom">
-            <span class="conv-preview">@${escapeHtml(p.handle)}${p.bio ? " · " + escapeHtml(p.bio) : ""}</span>
-          </div>
-        </div>`;
-      renderAvatar(btn.querySelector(".avatar"), p, true);
-      btn.addEventListener("click", () => startDMWith(p.id));
-      contactList.appendChild(btn);
+    // In "All" view (or when searching), also list contacts that don't have an existing DM yet so new DMs stay 1 click away!
+    let shownContacts = [];
+    if (sideTab === "all") {
+      const existingDmPeerIds = new Set(
+        conversations.filter((c) => !isGroupConv(c) && c.peer?.id).map((c) => c.peer.id)
+      );
+      shownContacts = contacts.filter((p) => {
+        if (existingDmPeerIds.has(p.id)) return false;
+        if (!q) return true;
+        return (p.nickname || "").toLowerCase().includes(q) ||
+          (p.handle || "").toLowerCase().includes(q) ||
+          (p.bio || "").toLowerCase().includes(q);
+      });
+      if (shownContacts.length) {
+        const hdr = document.createElement("div");
+        hdr.className = "list-section-label";
+        hdr.textContent = I18N.t("startNewChat");
+        chatList.appendChild(hdr);
+        for (const p of shownContacts) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "conv-item";
+          btn.innerHTML = `
+            <div class="avatar md"></div>
+            <div class="conv-body">
+              <div class="conv-top">
+                <div class="conv-title-wrap">
+                  <span class="conv-name">${escapeHtml(p.nickname)}</span>
+                  ${p.isDemo ? '<span class="demo-tag">Demo</span>' : ""}
+                </div>
+                <span class="conv-time">${p.online || p.isDemo ? I18N.t("online") : I18N.t("offline")}</span>
+              </div>
+              <div class="conv-bottom">
+                <span class="conv-preview">@${escapeHtml(p.handle)}${p.bio ? " · " + escapeHtml(p.bio) : ""}</span>
+              </div>
+            </div>`;
+          renderAvatar(btn.querySelector(".avatar"), p, true);
+          btn.addEventListener("click", () => startDMWith(p.id));
+          chatList.appendChild(btn);
+        }
+      }
+    }
+
+    if (!filteredConvs.length && !shownContacts.length) {
+      const emptyKey = sideTab === "unread"
+        ? "noUnreadChats"
+        : sideTab === "favorites"
+          ? "noFavoriteChats"
+          : sideTab === "groups"
+            ? "noGroupChats"
+            : "noChats";
+      chatList.innerHTML = `<div class="list-empty">${escapeHtml(I18N.t(emptyKey))}</div>`;
     }
   }
 
   document.querySelectorAll(".side-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
-      sideTab = btn.dataset.sideTab;
+      sideTab = btn.dataset.sideTab || "all";
       document.querySelectorAll(".side-tab").forEach((b) => {
         const on = b.dataset.sideTab === sideTab;
         b.classList.toggle("active", on);
         b.setAttribute("aria-selected", String(on));
       });
-      $("chat-list").hidden = sideTab !== "chats";
-      $("contact-list").hidden = sideTab !== "contacts";
+      renderSidebar();
     });
   });
 
@@ -1578,9 +1683,9 @@
       const idx = conversations.findIndex((c) => c.id === conv.id);
       if (idx >= 0) conversations[idx] = conv;
       else conversations.unshift(conv);
-      // Switch to chats tab
-      sideTab = "chats";
-      document.querySelector('[data-side-tab="chats"]').click();
+      // Switch to All tab
+      sideTab = "all";
+      document.querySelector('[data-side-tab="all"]')?.click();
       await openConversation(conv.id);
     } catch (err) {
       showToast(err.message);
@@ -1599,6 +1704,7 @@
     $("btn-group-info").hidden = !grp;
     $("btn-call-audio").hidden = grp;
     $("btn-call-video").hidden = grp;
+    updateHeaderFavorite();
     updateHeaderStatus();
     updateHeaderTransport();
     updateP2POnlyBanner();
@@ -3630,8 +3736,8 @@
       if (idx >= 0) conversations[idx] = conv;
       else conversations.unshift(conv);
       $("create-group-dialog").close();
-      sideTab = "chats";
-      document.querySelector('[data-side-tab="chats"]').click();
+      sideTab = "all";
+      document.querySelector('[data-side-tab="all"]')?.click();
       await openConversation(conv.id);
     } catch (err) {
       showErr($("cg-error"), err.message);

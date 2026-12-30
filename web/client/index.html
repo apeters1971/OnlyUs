@@ -138,18 +138,23 @@
       </div>
 
       <nav class="side-tabs" role="tablist">
-        <button type="button" class="side-tab active" data-side-tab="chats" role="tab" aria-selected="true">
-          <span data-i18n="chats">Chats</span>
+        <button type="button" class="side-tab active" data-side-tab="all" role="tab" aria-selected="true">
+          <span data-i18n="filterAll">All</span>
+        </button>
+        <button type="button" class="side-tab" data-side-tab="unread" role="tab" aria-selected="false">
+          <span data-i18n="filterUnread">Unread</span>
           <span id="total-unread" class="badge" hidden>0</span>
         </button>
-        <button type="button" class="side-tab" data-side-tab="contacts" role="tab" aria-selected="false">
-          <span data-i18n="contacts">Contacts</span>
-          <span id="contacts-count" class="badge subtle">0</span>
+        <button type="button" class="side-tab" data-side-tab="favorites" role="tab" aria-selected="false">
+          <span data-i18n="filterFavorites">Favorites</span>
+          <span id="favorites-count" class="badge subtle" hidden>0</span>
+        </button>
+        <button type="button" class="side-tab" data-side-tab="groups" role="tab" aria-selected="false">
+          <span data-i18n="filterGroups">Groups</span>
         </button>
       </nav>
 
       <div id="chat-list" class="list-pane"></div>
-      <div id="contact-list" class="list-pane" hidden></div>
 
       <footer class="sidebar-footer">
         <img src="/static/logo.png" alt="DirectApp" class="footer-logo" />
@@ -201,6 +206,9 @@
           </button>
 
           <div class="header-call-actions">
+            <button type="button" id="btn-fav-chat" class="icon-btn fav-header-btn" aria-label="Favorite chat" data-i18n-title="starChat" title="Star favorite chat">
+              ☆
+            </button>
             <button type="button" id="btn-group-info" class="icon-btn" hidden data-i18n-title="groupInfoTitle" title="Group Info & Members">
               <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>
             </button>

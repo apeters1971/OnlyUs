@@ -589,30 +589,99 @@ button, input, textarea, select {
 }
 
 .side-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  padding: 0 14px 10px;
-}
-.side-tab {
   display: flex;
   align-items: center;
+  gap: 6px;
+  padding: 0 12px 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.side-tabs::-webkit-scrollbar { display: none; }
+.side-tab {
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 8px;
-  border-radius: 11px;
-  border: 1px solid transparent;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
   background: var(--bg-input);
   color: var(--muted);
   font-weight: 600;
-  font-size: 0.86rem;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: all 0.18s;
+}
+.side-tab:hover {
+  color: var(--text);
+  border-color: rgba(148, 175, 200, 0.28);
 }
 .side-tab.active {
   background: var(--accent-soft);
   color: var(--accent);
-  border-color: rgba(16, 185, 129, 0.3);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+.side-tab .badge {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  font-size: 0.68rem;
+}
+.list-section-label {
+  padding: 12px 12px 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.conv-bottom-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.conv-star-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.96rem;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, color 0.15s, transform 0.14s, background 0.15s;
+}
+.conv-item:hover .conv-star-btn,
+.conv-item:focus-within .conv-star-btn,
+.conv-star-btn.starred {
+  opacity: 1;
+}
+@media (hover: none) {
+  .conv-star-btn { opacity: 0.55; }
+  .conv-star-btn.starred { opacity: 1; }
+}
+.conv-star-btn:hover {
+  background: var(--bg-panel);
+  color: #f59e0b;
+  transform: scale(1.12);
+}
+.conv-star-btn.starred {
+  color: #f59e0b;
+}
+.fav-header-btn {
+  font-size: 1.15rem;
+  line-height: 1;
+  color: var(--muted);
+}
+.fav-header-btn.starred {
+  color: #f59e0b;
 }
 .badge {
   display: inline-flex;
