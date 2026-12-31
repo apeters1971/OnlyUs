@@ -15,8 +15,6 @@
   --bubble-out-text: #f3fffb;
   --bubble-out-border: rgba(52, 211, 153, 0.26);
   --bubble-out-shadow: 0 4px 14px rgba(6, 78, 59, 0.28);
-  --msg-out-row-bg: rgba(16, 185, 129, 0.055);
-  --msg-out-row-border: rgba(16, 185, 129, 0.1);
   --bubble-in: #182433;
   --bubble-in-text: #eef4fa;
   --danger: #ef4444;
@@ -43,8 +41,6 @@
   --bubble-out-text: #ffffff;
   --bubble-out-border: rgba(4, 120, 87, 0.24);
   --bubble-out-shadow: 0 4px 14px rgba(5, 150, 105, 0.18);
-  --msg-out-row-bg: rgba(15, 23, 42, 0.045);
-  --msg-out-row-border: rgba(15, 23, 42, 0.065);
   --bubble-in: #ffffff;
   --bubble-in-text: #0f172a;
   --shadow: 0 18px 40px rgba(15, 23, 42, 0.12);
@@ -68,8 +64,6 @@
   --bubble-out-text: #ffffff;
   --bubble-out-border: rgba(34, 197, 94, 0.28);
   --bubble-out-shadow: 0 4px 16px rgba(0, 0, 0, 0.65);
-  --msg-out-row-bg: rgba(34, 197, 94, 0.055);
-  --msg-out-row-border: rgba(34, 197, 94, 0.11);
   --bubble-in: #0e0e13;
   --bubble-in-text: #f2f2f5;
   --shadow: 0 22px 54px rgba(0, 0, 0, 0.85);
@@ -93,8 +87,6 @@
   --bubble-out-text: #f8fafc;
   --bubble-out-border: rgba(148, 163, 184, 0.3);
   --bubble-out-shadow: 0 4px 16px rgba(0, 0, 0, 0.38);
-  --msg-out-row-bg: rgba(148, 163, 184, 0.065);
-  --msg-out-row-border: rgba(203, 213, 225, 0.11);
   --bubble-in: linear-gradient(160deg, #2b303a 0%, #232830 100%);
   --bubble-in-text: #eef2f7;
   --shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
@@ -128,8 +120,6 @@
   --bubble-out-text: #f5faff;
   --bubble-out-border: rgba(56, 189, 248, 0.28);
   --bubble-out-shadow: 0 4px 16px rgba(2, 132, 199, 0.26);
-  --msg-out-row-bg: rgba(56, 189, 248, 0.06);
-  --msg-out-row-border: rgba(56, 189, 248, 0.11);
   --bubble-in: #12264a;
   --bubble-in-text: #edf4ff;
   --shadow: 0 20px 52px rgba(2, 12, 32, 0.6);
@@ -1201,22 +1191,16 @@ button, input, textarea, select {
   position: relative;
   display: flex;
   flex-direction: column;
-  width: 100%;
-  padding: 4px 10px;
-  border-radius: 16px;
-  border: 1px solid transparent;
+  max-width: min(76%, 560px);
   animation: msgIn 0.24s cubic-bezier(.22, 1, .36, 1);
 }
 .msg-row.out {
-  align-self: stretch;
+  align-self: flex-end;
   align-items: flex-end;
-  background: var(--msg-out-row-bg);
-  border-color: var(--msg-out-row-border);
 }
 .msg-row.in {
-  align-self: stretch;
+  align-self: flex-start;
   align-items: flex-start;
-  background: transparent;
 }
 .msg-row.flash .msg-bubble {
   box-shadow: 0 0 0 3px var(--accent);
@@ -1224,7 +1208,6 @@ button, input, textarea, select {
 
 .msg-bubble {
   position: relative;
-  max-width: min(76%, 560px);
   padding: 9px 13px 7px;
   border-radius: 18px;
   line-height: 1.44;
@@ -4514,8 +4497,7 @@ button, input, textarea, select {
     flex-direction: column;
   }
   .mobile-only { display: inline-flex; }
-  .msg-row { padding: 3px 6px; border-radius: 14px; }
-  .msg-bubble { max-width: 88%; }
+  .msg-row { max-width: 86%; }
   .transport-pill #tp-label { display: none; }
   .ice-grid { grid-template-columns: repeat(2, 1fr); }
   .safety-grid { grid-template-columns: repeat(3, 1fr); }
