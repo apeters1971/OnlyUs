@@ -198,10 +198,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/controller/users/{id}", s.handleControllerDeleteUser)
 	mux.HandleFunc("POST /api/controller/demo/send", s.handleControllerDemoSend)
 
-	// Static & SPA routes (PWA support matching NewSpiritApp)
+	// Static & SPA routes (PWA + root favicon / Apple touch icon support)
 	if s.ClientFS != nil {
 		clientStatic := http.FileServer(http.FS(s.ClientFS))
 		mux.Handle("GET /static/", http.StripPrefix("/static/", clientStatic))
+		mux.HandleFunc("GET /favicon.ico", s.serveClientFile("favicon.ico", "image/x-icon"))
+		mux.HandleFunc("GET /apple-touch-icon.png", s.serveClientFile("apple-touch-icon.png", "image/png"))
+		mux.HandleFunc("GET /apple-touch-icon-precomposed.png", s.serveClientFile("apple-touch-icon.png", "image/png"))
 		mux.HandleFunc("GET /manifest.webmanifest", s.serveClientFile("manifest.webmanifest", "application/manifest+json"))
 		mux.HandleFunc("GET /sw.js", s.serveClientFile("sw.js", "application/javascript; charset=utf-8"))
 		mux.HandleFunc("GET /", s.handleClientIndex)
