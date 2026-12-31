@@ -1170,8 +1170,10 @@
         api(`/api/conversations/${encodeURIComponent(conv.id)}/messages`),
         DB.listP2PMessages(conv.id).catch(() => []),
       ]);
+      const prevList = messagesByConv.get(conv.id) || [];
+      const prevLastId = prevList.length ? prevList[prevList.length - 1].id : "";
       const byId = new Map();
-      for (const m of (messagesByConv.get(conv.id) || [])) byId.set(m.id, m);
+      for (const m of prevList) byId.set(m.id, m);
       for (const m of (srvRes.messages || [])) {
         const prev = byId.get(m.id);
         m.payload = prev?.payload || await decryptEnvelope(m, conv);
@@ -1185,8 +1187,9 @@
       }
       const merged = [...byId.values()].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
       messagesByConv.set(conv.id, merged);
+      const newLastId = merged.length ? merged[merged.length - 1].id : "";
       if (merged.length) conv.lastMessage = merged[merged.length - 1];
-      renderMessages(false);
+      renderMessages(!!(newLastId && newLastId !== prevLastId));
       renderSidebar();
     } catch {}
   }
@@ -1590,7 +1593,7 @@
     }
 
     updateHeaderStatus();
-    if (on && wasHidden) scrollToBottom();
+    if (on && wasHidden && isChatNearBottom(120)) scrollToBottom(true);
   }
 
   async function ingestIncomingMessage(msg, isP2P) {
@@ -1599,10 +1602,15 @@
     }
     await ensureConvInList(msg.conversationId);
     let list = messagesByConv.get(msg.conversationId);
+    let isNewMsg = true;
     if (list) {
       const idx = list.findIndex((m) => m.id === msg.id);
-      if (idx >= 0) list[idx] = msg;
-      else list.push(msg);
+      if (idx >= 0) {
+        list[idx] = msg;
+        isNewMsg = false;
+      } else {
+        list.push(msg);
+      }
       list.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
     }
     const conv = conversations.find((c) => c.id === msg.conversationId);
@@ -1616,7 +1624,12 @@
       conversations.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
     }
     if (activeConvId === msg.conversationId) {
-      renderMessages(true);
+      const chatVisible = $("active-chat") && !$("active-chat").hidden;
+      if (chatVisible) {
+        renderMessages(isNewMsg);
+      } else if (isNewMsg && chatScrollPositions[msg.conversationId]) {
+        // Leave lastMsgId as-is so returning to this chat smoothly scrolls to the new message
+      }
       if (msg.senderId !== me.id) {
         markCurrentRead();
         maybeAutoSuggestReplies();
@@ -1967,7 +1980,91 @@
     },
   };
 
+  let currentSidebarPanel = null;
+  let currentSidebarTab = "";
+  let sidebarAnimGen = 0;
+
+  function resetViewportScroll() {
+    window.scrollTo(0, 0);
+    if (document.documentElement) document.documentElement.scrollLeft = 0;
+    if (document.body) document.body.scrollLeft = 0;
+    const appEl = $("app-view");
+    if (appEl) appEl.scrollLeft = 0;
+  }
+
+  function getSidebarPanelForTab(tab) {
+    if (tab === "chat") return $("sidebar-chat-view");
+    if (tab === "call" || tab === "video") return $("sidebar-calls-view");
+    if (tab === "streams") return $("sidebar-streams-view");
+    if (tab === "status") return $("sidebar-status-view");
+    if (tab === "search") return $("sidebar-search-view");
+    if (tab === "social") return $("sidebar-social-view");
+    if (tab === "email") return $("sidebar-email-view");
+    if (tab === "calendar") return $("sidebar-calendar-view");
+    if (tab === "location") return $("sidebar-location-view");
+    return $("sidebar-coming-soon");
+  }
+
+  function transitionSidebarPanel(nextPanel, tab) {
+    const allPanels = [
+      $("sidebar-chat-view"),
+      $("sidebar-calls-view"),
+      $("sidebar-streams-view"),
+      $("sidebar-status-view"),
+      $("sidebar-search-view"),
+      $("sidebar-social-view"),
+      $("sidebar-email-view"),
+      $("sidebar-calendar-view"),
+      $("sidebar-location-view"),
+      $("sidebar-coming-soon"),
+    ].filter(Boolean);
+    if (!nextPanel) return;
+
+    const prevPanel = currentSidebarPanel;
+    const prevTab = currentSidebarTab;
+    currentSidebarPanel = nextPanel;
+    currentSidebarTab = tab;
+
+    const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    const shouldAnimate = !prefersReduced && !!prevPanel && prevTab !== tab;
+
+    sidebarAnimGen++;
+    const gen = sidebarAnimGen;
+
+    // Clean any in-progress transition classes from all panels first
+    for (const p of allPanels) {
+      p.classList.remove("sidebar-panel-under", "sidebar-panel-enter", "sidebar-panel-enter-active");
+    }
+
+    if (!shouldAnimate) {
+      for (const p of allPanels) p.hidden = (p !== nextPanel);
+      return;
+    }
+
+    // Keep previous submenu visible underneath while the new submenu slides in from the right on top
+    for (const p of allPanels) {
+      p.hidden = (p !== nextPanel && p !== prevPanel);
+    }
+    if (prevPanel && prevPanel !== nextPanel) {
+      prevPanel.classList.add("sidebar-panel-under");
+    }
+    nextPanel.classList.add("sidebar-panel-enter");
+    void nextPanel.offsetWidth; // force layout before starting slide-in transition
+    nextPanel.classList.remove("sidebar-panel-enter");
+    nextPanel.classList.add("sidebar-panel-enter-active");
+
+    setTimeout(() => {
+      if (gen !== sidebarAnimGen) return;
+      for (const p of allPanels) {
+        p.classList.remove("sidebar-panel-under", "sidebar-panel-enter", "sidebar-panel-enter-active");
+        p.hidden = (p !== nextPanel);
+      }
+    }, 300);
+  }
+
   function syncMainPane() {
+    const activeChatEl = $("active-chat");
+    const wasChatVisible = !!(activeChatEl && !activeChatEl.hidden);
     const searchPane = $("search-pane");
     const emailPane = $("email-pane");
     const socialPane = $("social-pane");
@@ -1978,17 +2075,27 @@
     const showSocial = navTab === "social";
     const showCalendar = navTab === "calendar";
     const showLocation = navTab === "location";
+    const showSpecial = showSearch || showEmail || showSocial || showCalendar || showLocation;
+
+    // Save current chat scroll position BEFORE hiding #active-chat (display:none resets scrollTop!)
+    if (wasChatVisible && showSpecial && activeConvId) {
+      saveChatScrollPos(activeConvId);
+    }
+
     if (searchPane) searchPane.hidden = !showSearch;
     if (emailPane) emailPane.hidden = !showEmail;
     if (socialPane) socialPane.hidden = !showSocial;
     if (calendarPane) calendarPane.hidden = !showCalendar;
     if (locationPane) locationPane.hidden = !showLocation;
-    if (showSearch || showEmail || showSocial || showCalendar || showLocation) {
+    if (showSpecial) {
       $("empty-state").hidden = true;
-      $("active-chat").hidden = true;
+      if (activeChatEl) activeChatEl.hidden = true;
     } else {
       $("empty-state").hidden = !!activeConvId;
-      $("active-chat").hidden = !activeConvId;
+      if (activeChatEl) activeChatEl.hidden = !activeConvId;
+      if (!wasChatVisible && activeConvId) {
+        restoreChatScrollPos(activeConvId);
+      }
     }
   }
 
@@ -2009,23 +2116,12 @@
     const locView = $("sidebar-location-view");
     const csView = $("sidebar-coming-soon");
     if (!chatView || !csView) return;
-    chatView.hidden = navTab !== "chat";
-    if (callsView) callsView.hidden = navTab !== "call" && navTab !== "video";
-    if (streamsView) streamsView.hidden = navTab !== "streams";
-    if (statusView) statusView.hidden = navTab !== "status";
-    if (searchView) searchView.hidden = navTab !== "search";
-    if (socialView) socialView.hidden = navTab !== "social";
-    if (emailView) emailView.hidden = navTab !== "email";
-    if (calView) calView.hidden = navTab !== "calendar";
-    if (locView) locView.hidden = navTab !== "location";
-    csView.hidden = (
-      navTab === "chat" || navTab === "call" || navTab === "video" ||
-      navTab === "streams" || navTab === "status" || navTab === "search" ||
-      navTab === "social" || navTab === "email" || navTab === "calendar" ||
-      navTab === "location"
-    );
+
+    const targetPanel = getSidebarPanelForTab(navTab);
+    transitionSidebarPanel(targetPanel, navTab);
 
     syncMainPane();
+    resetViewportScroll();
 
     if (navTab === "chat") return;
     if ((navTab === "call" || navTab === "video") && callsView) {
@@ -2040,8 +2136,14 @@
     }
     if (navTab === "search" && searchView) {
       renderSearchHistory();
-      const targetInp = lastSearchQuery ? $("sp-main-input") : $("sp-hero-input");
-      setTimeout(() => { targetInp?.focus(); }, 40);
+      // Never focus off-screen #search-pane inputs on narrow/mobile viewports (<= 820px),
+      // otherwise the browser shifts the viewport off #nav-rail and traps the user!
+      if (window.innerWidth > 820) {
+        const targetInp = lastSearchQuery ? $("sp-main-input") : $("sp-hero-input");
+        setTimeout(() => {
+          try { targetInp?.focus({ preventScroll: true }); } catch {}
+        }, 60);
+      }
       return;
     }
     if (navTab === "status" && statusView) {
@@ -2086,6 +2188,10 @@
 
   function setNavTab(tab) {
     navTab = tab || "chat";
+    // On mobile, switching top-level nav rail tabs returns to the rail + sliding submenu
+    if (window.innerWidth <= 820) {
+      $("app-view")?.classList.remove("in-chat");
+    }
     renderNavRailView();
   }
 
@@ -2886,6 +2992,9 @@
   async function openConversation(convId) {
     const conv = conversations.find((c) => c.id === convId);
     if (!conv) return;
+    if (activeConvId && activeConvId !== conv.id) {
+      saveChatScrollPos(activeConvId);
+    }
     if (typingActive && typingConvId && typingConvId !== conv.id) {
       sendTypingSignal(false);
     }
@@ -2928,7 +3037,18 @@
       messagesByConv.set(convId, merged);
       if (merged.length) conv.lastMessage = merged[merged.length - 1];
       conv.unreadCount = 0;
-      renderMessages(true, { instant: true });
+
+      // Remember last visible scroll position per chat; only scroll down if a new message arrived!
+      const savedPos = chatScrollPositions[convId];
+      const newestId = merged.length ? merged[merged.length - 1].id : "";
+      const hasNewMsg = !!(savedPos && savedPos.lastMsgId && newestId && newestId !== savedPos.lastMsgId);
+      if (savedPos && !savedPos.atBottom && !hasNewMsg) {
+        renderMessages(false, { restoreScrollTop: savedPos.scrollTop });
+      } else if (hasNewMsg && savedPos && !savedPos.atBottom) {
+        renderMessages(true, { startScrollTop: savedPos.scrollTop });
+      } else {
+        renderMessages(true, { instant: true });
+      }
       renderSidebar();
       markCurrentRead();
     } catch (err) {
@@ -2953,7 +3073,9 @@
   }
 
   $("btn-back").addEventListener("click", () => {
+    if (activeConvId) saveChatScrollPos(activeConvId);
     $("app-view").classList.remove("in-chat");
+    resetViewportScroll();
   });
 
   $("btn-header-info").addEventListener("click", () => {
@@ -3551,21 +3673,31 @@
 
     if (!sc) return;
     const newMaxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
-    if (scrollBottom) {
+    if (typeof opts.restoreScrollTop === "number") {
+      cancelChatScrollAnim();
+      chatAutoFollowBottom = false;
+      const targetTop = Math.min(Math.max(0, opts.restoreScrollTop), newMaxScroll);
+      sc.scrollTop = targetTop;
+      requestAnimationFrame(() => {
+        const m = Math.max(0, sc.scrollHeight - sc.clientHeight);
+        sc.scrollTop = Math.min(Math.max(0, opts.restoreScrollTop), m);
+        saveChatScrollPos(activeConvId);
+      });
+    } else if (scrollBottom) {
       if (opts.instant) {
         scrollToBottom(false);
       } else {
+        const startTop = typeof opts.startScrollTop === "number" ? opts.startScrollTop : prevScrollTop;
         // Restore prior scroll position first so smooth ease-out starts right where the user was
-        sc.scrollTop = Math.min(prevScrollTop, newMaxScroll);
+        sc.scrollTop = Math.min(Math.max(0, startTop), newMaxScroll);
         scrollToBottom(true);
       }
     } else if (wasNearBottom) {
-      const grew = newMaxScroll > prevMaxScroll + 4;
-      sc.scrollTop = Math.min(prevScrollTop, newMaxScroll);
-      if (grew) scrollToBottom(true);
-      else sc.scrollTop = newMaxScroll;
+      sc.scrollTop = newMaxScroll;
+      saveChatScrollPos(activeConvId);
     } else {
       sc.scrollTop = Math.min(prevScrollTop, newMaxScroll);
+      saveChatScrollPos(activeConvId);
     }
   }
 
@@ -3773,6 +3905,80 @@
     setTimeout(() => el.classList.remove("flash"), 1100);
   }
 
+  const CHAT_SCROLL_STORAGE_KEY = "onlyus.chatScrollPos";
+  let chatScrollPositions = {};
+  try {
+    const rawPos = localStorage.getItem(CHAT_SCROLL_STORAGE_KEY);
+    if (rawPos) {
+      const parsed = JSON.parse(rawPos);
+      if (parsed && typeof parsed === "object") chatScrollPositions = parsed;
+    }
+  } catch {}
+  let chatScrollSaveTimer = 0;
+
+  function persistChatScrollPositionsNow() {
+    if (chatScrollSaveTimer) {
+      clearTimeout(chatScrollSaveTimer);
+      chatScrollSaveTimer = 0;
+    }
+    try {
+      const keys = Object.keys(chatScrollPositions);
+      if (keys.length > 100) {
+        keys.sort((a, b) => (chatScrollPositions[b]?.ts || 0) - (chatScrollPositions[a]?.ts || 0));
+        for (const k of keys.slice(100)) delete chatScrollPositions[k];
+      }
+      localStorage.setItem(CHAT_SCROLL_STORAGE_KEY, JSON.stringify(chatScrollPositions));
+    } catch {}
+  }
+
+  function schedulePersistChatScrollPositions() {
+    if (chatScrollSaveTimer) return;
+    chatScrollSaveTimer = setTimeout(persistChatScrollPositionsNow, 250);
+  }
+
+  function saveChatScrollPos(convId) {
+    if (!convId || convId !== activeConvId) return;
+    const activeChatEl = $("active-chat");
+    const sc = $("messages-scroll");
+    if (!activeChatEl || activeChatEl.hidden || !sc || sc.clientHeight <= 0) return;
+    const msgs = messagesByConv.get(convId) || [];
+    const lastMsgId = msgs.length ? msgs[msgs.length - 1].id : "";
+    chatScrollPositions[convId] = {
+      scrollTop: Math.max(0, Math.round(sc.scrollTop)),
+      atBottom: isChatNearBottom(70),
+      lastMsgId,
+      ts: Date.now(),
+    };
+    schedulePersistChatScrollPositions();
+  }
+
+  function restoreChatScrollPos(convId) {
+    if (!convId || convId !== activeConvId) return;
+    const sc = $("messages-scroll");
+    if (!sc) return;
+    const saved = chatScrollPositions[convId];
+    const msgs = messagesByConv.get(convId) || [];
+    const newestId = msgs.length ? msgs[msgs.length - 1].id : "";
+    const hasNew = !!(saved && saved.lastMsgId && newestId && newestId !== saved.lastMsgId);
+
+    requestAnimationFrame(() => {
+      if (activeConvId !== convId) return;
+      const maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      if (hasNew) {
+        if (saved && !saved.atBottom) {
+          sc.scrollTop = Math.min(Math.max(0, saved.scrollTop), maxScroll);
+        }
+        scrollToBottom(true);
+      } else if (saved && !saved.atBottom) {
+        cancelChatScrollAnim();
+        chatAutoFollowBottom = false;
+        sc.scrollTop = Math.min(Math.max(0, saved.scrollTop), maxScroll);
+      } else {
+        scrollToBottom(false);
+      }
+    });
+  }
+
   let chatScrollAnimId = 0;
   let chatAutoFollowBottom = true;
 
@@ -3799,6 +4005,7 @@
     if (!smooth || prefersReduced) {
       requestAnimationFrame(() => {
         sc.scrollTop = sc.scrollHeight;
+        saveChatScrollPos(activeConvId);
       });
       return;
     }
@@ -3809,6 +4016,7 @@
       const dist = initialTarget - startTop;
       if (dist <= 2) {
         sc.scrollTop = initialTarget;
+        saveChatScrollPos(activeConvId);
         return;
       }
       // Smooth cubic ease-out duration scaled naturally to scroll distance (220ms .. 420ms)
@@ -3826,6 +4034,7 @@
         } else {
           sc.scrollTop = target;
           chatScrollAnimId = 0;
+          saveChatScrollPos(activeConvId);
         }
       }
       chatScrollAnimId = requestAnimationFrame(step);
@@ -3843,9 +4052,20 @@
       sc.addEventListener("scroll", () => {
         if (!chatScrollAnimId) {
           chatAutoFollowBottom = isChatNearBottom(90);
+          saveChatScrollPos(activeConvId);
         }
       }, { passive: true });
     }
+    window.addEventListener("pagehide", () => {
+      saveChatScrollPos(activeConvId);
+      persistChatScrollPositionsNow();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        saveChatScrollPos(activeConvId);
+        persistChatScrollPositionsNow();
+      }
+    });
     if (listEl && typeof ResizeObserver !== "undefined") {
       let lastH = 0;
       const ro = new ResizeObserver(() => {
@@ -4589,18 +4809,14 @@
     }
   }
 
-  msgInput.addEventListener("focus", () => {
-    if (activeConvId) scrollToBottom(true);
-  });
-
   msgInput.addEventListener("input", () => {
     autoResizeInput();
     updateSendButtonMode();
     scheduleLinkPreview(msgInput.value, false);
-    if (activeConvId && !isChatNearBottom(40)) {
-      scrollToBottom(true);
-    }
     if (msgInput.value.trim()) {
+      if (activeConvId && !isChatNearBottom(40)) {
+        scrollToBottom(true);
+      }
       sendTypingSignal(true);
       clearTimeout(typingSentTimer);
       typingSentTimer = setTimeout(() => sendTypingSignal(false), TYPING_IDLE_STOP_MS);
@@ -7190,6 +7406,7 @@ code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;font-si
   });
   $("btn-search-back")?.addEventListener("click", () => {
     $("app-view").classList.remove("in-chat");
+    resetViewportScroll();
   });
 
   // --- Local AI Assistant (PocketAI · Ministral 3 3B) ---
