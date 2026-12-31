@@ -2882,7 +2882,7 @@
       messagesByConv.set(convId, merged);
       if (merged.length) conv.lastMessage = merged[merged.length - 1];
       conv.unreadCount = 0;
-      renderMessages(true);
+      renderMessages(true, { instant: true });
       renderSidebar();
       markCurrentRead();
     } catch (err) {
@@ -3186,14 +3186,21 @@
   }
 
   // --- Rendering Messages ---
-  function renderMessages(scrollBottom) {
+  function renderMessages(scrollBottom, opts = {}) {
+    const sc = $("messages-scroll");
     const listEl = $("messages-list");
-    listEl.innerHTML = "";
+    const prevScrollTop = sc ? sc.scrollTop : 0;
+    const prevMaxScroll = sc ? Math.max(0, sc.scrollHeight - sc.clientHeight) : 0;
+    const wasNearBottom = sc ? (chatAutoFollowBottom || (prevMaxScroll - prevScrollTop) <= 110) : true;
     const conv = activeConv();
-    if (!conv) return;
+    if (!conv) {
+      listEl.innerHTML = "";
+      return;
+    }
     const grp = isGroupConv(conv);
     const msgs = messagesByConv.get(activeConvId) || [];
     const readCutoff = peerReadAt.get(activeConvId);
+    const frag = document.createDocumentFragment();
     let lastDay = "";
 
     for (const m of msgs) {
@@ -3203,7 +3210,7 @@
         const sep = document.createElement("div");
         sep.className = "date-sep";
         sep.textContent = fmtDateSep(m.createdAt);
-        listEl.appendChild(sep);
+        frag.appendChild(sep);
       }
 
       const mine = m.senderId === me.id;
@@ -3491,10 +3498,29 @@
         if (deliv) row.appendChild(deliv);
       }
 
-      listEl.appendChild(row);
+      frag.appendChild(row);
     }
 
-    if (scrollBottom) scrollToBottom();
+    listEl.replaceChildren(frag);
+
+    if (!sc) return;
+    const newMaxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    if (scrollBottom) {
+      if (opts.instant) {
+        scrollToBottom(false);
+      } else {
+        // Restore prior scroll position first so smooth ease-out starts right where the user was
+        sc.scrollTop = Math.min(prevScrollTop, newMaxScroll);
+        scrollToBottom(true);
+      }
+    } else if (wasNearBottom) {
+      const grew = newMaxScroll > prevMaxScroll + 4;
+      sc.scrollTop = Math.min(prevScrollTop, newMaxScroll);
+      if (grew) scrollToBottom(true);
+      else sc.scrollTop = newMaxScroll;
+    } else {
+      sc.scrollTop = Math.min(prevScrollTop, newMaxScroll);
+    }
   }
 
   function buildLinkPreviewCard(lp) {
@@ -3701,10 +3727,98 @@
     setTimeout(() => el.classList.remove("flash"), 1100);
   }
 
-  function scrollToBottom() {
-    const sc = $("messages-scroll");
-    if (sc) sc.scrollTop = sc.scrollHeight;
+  let chatScrollAnimId = 0;
+  let chatAutoFollowBottom = true;
+
+  function cancelChatScrollAnim() {
+    if (chatScrollAnimId) {
+      cancelAnimationFrame(chatScrollAnimId);
+      chatScrollAnimId = 0;
+    }
   }
+
+  function isChatNearBottom(threshold = 100) {
+    const sc = $("messages-scroll");
+    if (!sc) return true;
+    return (sc.scrollHeight - sc.clientHeight - sc.scrollTop) <= threshold;
+  }
+
+  function scrollToBottom(smooth = true) {
+    const sc = $("messages-scroll");
+    if (!sc) return;
+    chatAutoFollowBottom = true;
+    cancelChatScrollAnim();
+
+    const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    if (!smooth || prefersReduced) {
+      requestAnimationFrame(() => {
+        sc.scrollTop = sc.scrollHeight;
+      });
+      return;
+    }
+
+    requestAnimationFrame(() => {
+      const startTop = sc.scrollTop;
+      const initialTarget = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      const dist = initialTarget - startTop;
+      if (dist <= 2) {
+        sc.scrollTop = initialTarget;
+        return;
+      }
+      // Smooth cubic ease-out duration scaled naturally to scroll distance (220ms .. 420ms)
+      const duration = Math.max(220, Math.min(420, 190 + Math.sqrt(Math.abs(dist)) * 9));
+      const t0 = performance.now();
+
+      function step(nowMs) {
+        const target = Math.max(0, sc.scrollHeight - sc.clientHeight);
+        const t = Math.min(1, (nowMs - t0) / duration);
+        // Cubic ease-out: quick gentle takeoff, soft deceleration into the bottom
+        const ease = 1 - Math.pow(1 - t, 3);
+        sc.scrollTop = startTop + (target - startTop) * ease;
+        if (t < 1) {
+          chatScrollAnimId = requestAnimationFrame(step);
+        } else {
+          sc.scrollTop = target;
+          chatScrollAnimId = 0;
+        }
+      }
+      chatScrollAnimId = requestAnimationFrame(step);
+    });
+  }
+
+  (() => {
+    const sc = $("messages-scroll");
+    const listEl = $("messages-list");
+    if (sc) {
+      const onUserScrollIntent = () => cancelChatScrollAnim();
+      sc.addEventListener("wheel", onUserScrollIntent, { passive: true });
+      sc.addEventListener("touchstart", onUserScrollIntent, { passive: true });
+      sc.addEventListener("pointerdown", onUserScrollIntent, { passive: true });
+      sc.addEventListener("scroll", () => {
+        if (!chatScrollAnimId) {
+          chatAutoFollowBottom = isChatNearBottom(90);
+        }
+      }, { passive: true });
+    }
+    if (listEl && typeof ResizeObserver !== "undefined") {
+      let lastH = 0;
+      const ro = new ResizeObserver(() => {
+        const h = listEl.scrollHeight;
+        if (h > lastH + 4 && chatAutoFollowBottom && activeConvId) {
+          scrollToBottom(true);
+        }
+        lastH = h;
+      });
+      ro.observe(listEl);
+    }
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", () => {
+        if (chatAutoFollowBottom && activeConvId && navTab === "chat") {
+          scrollToBottom(true);
+        }
+      });
+    }
+  })();
 
   function openLightbox(url, filename) {
     $("lightbox-img").src = url;
@@ -4429,10 +4543,17 @@
     }
   }
 
+  msgInput.addEventListener("focus", () => {
+    if (activeConvId) scrollToBottom(true);
+  });
+
   msgInput.addEventListener("input", () => {
     autoResizeInput();
     updateSendButtonMode();
     scheduleLinkPreview(msgInput.value, false);
+    if (activeConvId && !isChatNearBottom(40)) {
+      scrollToBottom(true);
+    }
     if (msgInput.value.trim()) {
       sendTypingSignal(true);
       clearTimeout(typingSentTimer);
