@@ -158,6 +158,15 @@ window.MAPP_P2P = (() => {
       case "receipt":
         handlers.onReceipt?.(entry.peerId, pkt.data);
         break;
+      case "location":
+        handlers.onLocation?.(entry.peerId, pkt.data);
+        break;
+      case "locationClear":
+        handlers.onLocationClear?.(entry.peerId);
+        break;
+      case "locationReq":
+        handlers.onLocationReq?.(entry.peerId);
+        break;
       case "mediaStart": {
         entry.incomingMedia.set(pkt.mediaId, {
           totalChunks: pkt.totalChunks,

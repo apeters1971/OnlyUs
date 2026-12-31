@@ -1,74 +1,166 @@
 # OnlyUs
 
-Private, End-to-End Encrypted, Direct Point-to-Point Messenger — **no middleman in the middle** — built with one Go controller binary, SQLite, WebSockets, WebRTC DataChannels, and an installable iPhone/Android PWA web client.
+**OnlyUs** is a self-hosted, private, end-to-end encrypted communication and personal workspace hub — **built as a single Go binary** with zero external database or runtime dependencies.
 
-| Endpoint | URL |
-| --- | --- |
-| Messenger App (PWA) | [http://localhost:8080/](http://localhost:8080/) |
-| Controller Dashboard | [http://localhost:8080/controller](http://localhost:8080/controller) |
+It combines direct **WebRTC Point-to-Point (P2P)** encrypted messaging, HD audio/video calls, live streams, ephemeral statuses, a privacy-first **Friends Location Map** (P2P online beacons, Controller offline sync, and manual sticky Tag Mode), an encrypted **Email Reader**, **Social Pages**, an **iCal Calendar**, **Private Brave Search**, **WebAuthn Biometric Lock** (Touch ID / Face ID / Android Fingerprint), **Client-Side Encrypted Backups**, and optional **Local AI** — all delivered as an installable **iPhone, Android & Desktop PWA**.
 
-## Highlights
+<p align="center">
+  <img src="docs/demo.jpg" width="320" alt="OnlyUs mobile app demo" />
+</p>
 
-- **Direct Point-to-Point (P2P) Bypass**: When peers are online, OnlyUs establishes a direct **WebRTC DataChannel** (`mapp-p2p`). Encrypted text messages, reactions, typing indicators, read/delivery receipts, edits, deletes, and chunked encrypted media/attachments flow directly browser-to-browser — bypassing the server completely. Tap the transport pill in any chat header to inspect live ICE candidate types, latency, and P2P bytes transferred.
-- **Per-Chat Zero-Relay Mode (`Disable Server Relay / P2P-Only`)**: Any 1:1 DM or Group can disable server relay completely. Messages & media never touch the server (enforced both client-side and with `403 Forbidden` server-side); undelivered messages wait encrypted in your device's IndexedDB outbox and flush automatically over WebRTC P2P the instant peers connect.
-- **Encrypted Groups & Per-Member Delivery Visualization**: Create E2EE Groups with AES-256-GCM group keys wrapped per member via ECDH P-256, add or remove contacts, and inspect **per-member delivery status** directly under every outgoing group message — compact color-ringed mini-avatars plus an expandable **3-stage `Server → User Device → Seen` timeline** with exact timestamps and transport (`⚡ Direct P2P` vs `☁ Server Relay` vs `⏳ Queued for P2P`).
-- **End-to-End Encryption (ECDH P-256 + HKDF-SHA256 + AES-256-GCM)**: Every user generates a local identity keypair via the Web Crypto API, with PBKDF2-wrapped private key backup for seamless second-device unlock and 60-digit Safety Numbers / Group Key Fingerprints.
-- **Automated Virtual Demo Account (`@nova`)**: Built directly into the Go controller with its own real ECDH P-256 keypair — works in both 1:1 DMs and Encrypted Groups (unwrapping group keys, updating `Server → Device → Seen` receipts, and sending E2EE replies, `/photo`, `/voice`, `/file`, and local call loopback).
-- **Rich Media — Zero Animated GIFs**: In-app camera for photos & videos, voice messages with live Web Audio waveform & voice-to-text transcription (on-device Web Speech API + optional Cloudflare Whisper), file attachments with drag-and-drop & clipboard paste, curated native emoji picker, and 1:1 WebRTC HD audio/video calls.
-- **Local AI Support (PocketAI · Ministral 3 3B)**: Optional local LLM assistant for **reply proposals**, **inline message completion** (`✨` or `Alt+Space`), and **one-tap chat summaries** (including voice note transcripts). Connects either directly browser-to-PocketAI (zero plaintext to the controller) or via the optional Controller Proxy.
-- **iPhone & Android App Install (PWA)**: Tap **Add App** in the client (iOS Safari: Share → Add to Home Screen; Android Chrome: Install app). HTTPS is recommended for mobile camera/microphone access and home-screen install.
-- **Flexible User Management**: Users can self-register through the app (configurable) or be added/edited/removed in `/controller`.
+| Endpoint | Default URL (HTTP) | Default URL (HTTPS / TLS) |
+| --- | --- | --- |
+| **OnlyUs App (PWA)** | `http://localhost:8080/` | `https://localhost:8443/` |
+| **Controller Admin Dashboard** | `http://localhost:8080/controller` | `https://localhost:8443/controller` |
 
-## Quick Start
+---
 
-Requires Go 1.26+.
+## What OnlyUs Does
+
+### Encrypted Messaging & Direct P2P
+- **End-to-End Encryption (ECDH P-256 + HKDF-SHA256 + AES-256-GCM)**: Every user generates a local identity keypair via the browser Web Crypto API, with a password-protected PBKDF2 private-key backup for multi-device unlock and 60-digit Safety Numbers / Group Key Fingerprints.
+- **Direct WebRTC P2P Bypass**: Whenever peers are online, OnlyUs opens a direct WebRTC DataChannel (`mapp-p2p`). Encrypted messages, reactions, typing indicators, delivery/read receipts, edits, deletes, and chunked encrypted attachments travel browser-to-browser without touching the server. Click the transport badge in any chat header to inspect live ICE candidates, latency, and P2P bytes transferred.
+- **Per-Chat Zero-Relay Mode (`P2P-Only`)**: Toggle **Disable Server Relay** on any 1:1 DM or Group so messages and media never touch the Controller (enforced client-side and with `403 Forbidden` server-side). Offline messages queue encrypted in IndexedDB and flush automatically when peers reconnect.
+- **Encrypted Groups & Delivery Timelines**: AES-256-GCM group keys wrapped per member via ECDH, plus compact per-member delivery avatars and an expandable **3-stage `Server → Device → Seen` timeline** showing exact timestamps and transport (`⚡ Direct P2P` vs `☁ Server Relay` vs `⏳ Queued`).
+- **Rich Media & Ephemeral Attachments**: In-app camera (photos & videos), voice notes with live Web Audio waveforms & transcription (on-device Web Speech API + optional Cloudflare Whisper), drag-and-drop/paste files, and **view-limited (`1×`, `3×`) / TTL self-destructing (`1d` – `12m`)** attachments.
+
+### Calls, Live Streams & Statuses
+- **1:1 Direct P2P & Group Audio/Video Calls**: WebRTC HD audio/video calls with mute, camera toggle, screen sharing, and call history. Group calls route E2EE media through the Controller room relay.
+- **Live & Planned Streams**: Schedule upcoming streams or go live immediately with live viewers and stream chat.
+- **24-Hour Statuses**: Text, photo, and video statuses (up to 10 active per user) with segmented avatar rings and automatic 24-hour expiry.
+
+### Friends Location Map (Privacy-First)
+- **Off by Default**: Click your avatar (**Profile** pop-up) to choose from 4 modes:
+  1. **🚫 Off (Default)** — Never shares location; clears any stored coordinates.
+  2. **⚡ Share Online (P2P)** — Exchanges live GPS / Wi-Fi / IP coordinates **directly over WebRTC P2P DataChannels** while online. Coordinates are **never stored on the Controller** and disappear the instant you go offline.
+  3. **☁️ Share Offline (Controller)** — Shares live P2P while online and saves your last position on the Controller so friends can see where you were while offline.
+  4. **📌 Tag Mode (Manual Pin)** — Zero background tracking. In the **Map** submenu, press **`📌 Tag`** to click anywhere on the map (or tag your current GPS/IP position once). The sticky pin stays until your next **Tag** or **`🗑️ Delete`**.
+- **Automatic IP Fallback**: If browser GPS/Wi-Fi is disabled or denied while sharing is on, OnlyUs resolves an approximate city-level location via IP (`GET /api/locations/ip-approx`) and upgrades automatically if GPS/Wi-Fi becomes available.
+- **Zero-Dependency Interactive Map**: Auto-scales to fit all currently advertising friends, with navigation controls (`+` / `−`, `⌖ Fit All`, `◎ Center on Me`, drag/wheel/pinch zoom) and 3 built-in styles (**Dark**, **Street**, and offline **Simple** vector world map).
+
+### Email, Social, Calendar & Private Search
+- **Email Reader**: Connect Gmail (Google Identity Services + Gmail REST API), Outlook (MSAL.js + Microsoft Graph), or native IMAP/SMTP accounts with optional local IndexedDB caching.
+- **Social Pages & Feed**: Create channels/pages, publish text & media posts, react, and comment.
+- **Calendar & iCal Subscriptions**: Subscribe to any `.ics` / `webcal://` feed or import local `.ics` files, rendered in Month Grid + Agenda views with pure-Go RFC 5545 `RRULE` recurrence expansion.
+- **Private Web Search**: Powered exclusively by **Brave Search** (`search.brave.com`) — launches Brave directly in a new tab by default, or renders native inline results inside OnlyUs when `BRAVE_API_KEY` is configured.
+
+### Security, Encrypted Backups & Biometric Lock
+- **WebAuthn Biometrics**: Enroll Touch ID, Face ID, or Android Fingerprint to sign off encrypted backups and optionally lock OnlyUs on startup (with account password fallback).
+- **Encrypted Chat Backups (Local & Controller)**: Encrypts E2EE identity keys, all decrypted chats (including P2P-only IndexedDB history), email channels, and calendars client-side with **AES-256-GCM + PBKDF2-SHA256 (310,000 iterations)**. Choose **`💾 Download Locally`** or **`☁️ Push to Controller`** (the Controller only ever stores opaque encrypted archives), and restore from either source.
+
+### Local AI & Demo Bot
+- **PocketAI / Local LLM Assistant**: Optional OpenAI-compatible local AI (e.g., Ministral 3 3B via PocketAI / Ollama) for reply suggestions, inline completion (`✨` / `Alt+Space`), and one-tap chat summaries.
+- **Automated E2EE Demo Account (`@nova`)**: Built into the server with a real ECDH P-256 keypair so you can test 1:1 DMs, encrypted groups, receipts, `/photo`, `/voice`, `/file`, and call loopback right out of the box.
+
+---
+
+## How It Works
+
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│                       OnlyUs Clients (Browser / PWA)                    │
+│  Web Crypto (ECDH P-256 + AES-256-GCM) · IndexedDB · WebAuthn · Map UI  │
+└───────────────┬─────────────────────────────────────────┬───────────────┘
+                │ Direct WebRTC DataChannel & Media       │ HTTPS + WSS
+                │ (P2P chats, media, typing, receipts,    │ (Auth, signaling,
+                │  1:1 calls, Online P2P locations)       │  encrypted relay,
+                ▼                                         ▼  offline/tag locs)
+┌───────────────────────────────┐         ┌───────────────────────────────┐
+│     Peer Device (Browser)     │         │  OnlyUs Controller (1 Binary) │
+│   Zero server in the middle   │         │  Go 1.26 · SQLite · go:embed  │
+└───────────────────────────────┘         │  Client UI + /controller UI   │
+                                          └───────────────────────────────┘
+```
+
+1. **Single Embedded Binary**: Both the Messenger PWA (`web/client/`) and the Admin Dashboard (`web/controller/`) are compiled directly into the Go binary (`bin/onlyus`) via `go:embed`.
+2. **Pure-Go SQLite**: All server metadata, ciphertext envelopes, encrypted backups, offline/tag locations, and calendar subscriptions live in a single SQLite database (`data/mapp.db` via `modernc.org/sqlite` — no CGO required).
+3. **Zero Plaintext on Server**: Message bodies, attachments, and encrypted chat backups are encrypted in the browser before transmission. The server handles authentication, presence, WebRTC SDP/ICE signaling, and opaque ciphertext storage/relay when peers are offline.
+
+---
+
+## Installing on iPhone, iPad & Android (PWA App)
+
+OnlyUs includes a built-in **Add App** button (`↓` in the top-right sidebar header and **Add App** on the login screen):
+
+1. Open OnlyUs over **HTTPS** on your phone (required by iOS/Android for home-screen PWA install, camera/mic, GPS, and Face ID / Touch ID).
+2. Tap the **Add App** (`↓`) icon to open the install dialog — it automatically highlights your platform and includes **Copy Link** / **Share** quick buttons:
+   - **🍎 Apple iPhone / iPad (Safari)**: Tap the **Share** button (`↑`) at the bottom of Safari → **Add to Home Screen**.
+   - **🤖 Android (Chrome)**: Tap **`📲 Install App Now`** in the dialog (or tap the browser menu `⋮` → **Install app**).
+   - **💻 Desktop (Chrome / Edge)**: Click the install icon in the browser address bar.
+
+---
+
+## How to Run It
+
+### Prerequisites
+- **Go 1.26+** (`go version`)
+
+### 1. Quick Start (Local Development)
 
 ```bash
 export CONTROLLER_SECRET=dev-secret
 make run
 ```
 
-With HTTPS (recommended for mobile devices & PWA install):
+Open `http://localhost:8080/` for the app and `http://localhost:8080/controller` for the admin dashboard.
+
+### 2. Run with HTTPS / TLS (Recommended for Phones, PWA, GPS & Biometrics)
 
 ```bash
+export CONTROLLER_SECRET=your-strong-secret
 make run TLS_CERT=/path/to/cert.pem TLS_KEY=/path/to/key.pem
 ```
 
-Run tests & build:
+When `TLS_CERT` is provided, OnlyUs automatically listens on `:8443` with HTTPS/WSS.
+
+### 3. Build a Standalone Binary & Run Tests
 
 ```bash
+# Run the full test suite
 make test
-make build    # bin/onlyus
+
+# Build single self-contained binary -> bin/onlyus
+make build
+
+# Run the compiled binary directly
+CONTROLLER_SECRET=your-strong-secret ./bin/onlyus
+# Or with TLS:
+CONTROLLER_SECRET=your-strong-secret ./bin/onlyus -cert /path/to/cert.pem -key /path/to/key.pem
 ```
 
-## Environment Variables
+### Environment Variables
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `CONTROLLER_SECRET` | _(empty)_ | Shared secret for `/controller` login |
-| `ADDR` | `:8080` (`:8443` with TLS) | Listen address |
-| `DATA_DIR` | `data` | SQLite & encrypted media blob directory (`data/mapp.db`) |
-| `TLS_CERT` / `TLS_KEY` | _(empty)_ | Optional TLS certificate & key PEM files |
-| `CLOUDFLARE_API_TOKEN` | _(empty)_ | Optional Cloudflare Workers AI Whisper voice transcription |
+| `CONTROLLER_SECRET` | _(empty)_ | Shared secret for `/controller` admin login |
+| `ADDR` | `:8080` (`:8443` with TLS) | TCP listen address |
+| `DATA_DIR` | `data` | Directory for SQLite database (`mapp.db`) & encrypted media/backup blobs |
+| `TLS_CERT` / `TLS_KEY` | _(empty)_ | Optional TLS certificate & private key PEM files for HTTPS |
+| `BRAVE_API_KEY` | _(empty)_ | Optional [Brave Search API](https://brave.com/search/api/) key for inline Brave Search results inside OnlyUs |
+| `CLOUDFLARE_API_TOKEN` | _(empty)_ | Optional Cloudflare Workers AI token for server-side Whisper voice transcription |
 | `CLOUDFLARE_ACCOUNT_ID` | _(auto)_ | Optional Cloudflare account ID override |
-| `POCKETAI_URL` | `http://127.0.0.1:8080/v1` | Optional PocketAI / PocketPal / Ollama base URL for controller proxy & AI demo replies |
-| `POCKETAI_MODEL` | `Ministral-3-3B-Instruct-2512` | Local AI model ID (e.g. `Ministral-3-3B-Instruct-2512` or `ministral-3:3b`) |
-| `POCKETAI_API_KEY` | _(empty)_ | Optional Bearer key for PocketAI server |
+| `POCKETAI_URL` | `http://127.0.0.1:8080/v1` | Optional OpenAI-compatible local AI server URL (PocketAI / Ollama) |
+| `POCKETAI_MODEL` | `Ministral-3-3B-Instruct-2512` | Local AI model identifier |
+| `POCKETAI_API_KEY` | _(empty)_ | Optional Bearer API key for the local AI server |
+
+---
 
 ## Project Layout
 
-```
+```text
 cmd/server/         Go entry point & HTTP/TLS server
-internal/store/     SQLite persistence (users, E2EE keys, DMs & groups, receipts, ciphertext envelopes)
+internal/store/     SQLite persistence (users, E2EE keys, chats, backups, locations, calendars, email, social)
 internal/hub/       WebSocket presence & WebRTC P2P/call signaling hub
-internal/demo/      Automated E2EE virtual demo user (@nova) + Go crypto & media generators
-internal/ai/        Optional PocketAI / Ministral 3 3B OpenAI-compatible client
-internal/api/       REST API, Group & Receipt endpoints, WebSocket signaling, Whisper transcription
-web/client/         Installable OnlyUs PWA Messenger UI (embedded via go:embed)
+internal/demo/      Automated E2EE virtual demo user (@nova) + crypto & media generators
+internal/ai/        Optional PocketAI / local LLM OpenAI-compatible client
+internal/api/       REST & WebSocket handlers (chat, calls, streams, statuses, locations, backups, WebAuthn, Brave Search, iCal, email, social)
+web/client/         Installable OnlyUs PWA client (embedded via go:embed)
 web/controller/     Controller admin dashboard (embedded via go:embed)
+docs/               Documentation assets & demo screenshot
 ```
+
+---
 
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
-

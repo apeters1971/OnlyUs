@@ -44,7 +44,7 @@ type Server struct {
 	BraveAPIKey         string
 	BraveAPIURL         string
 	BraveSearchURL      string
-	StartpageURL        string
+	IPGeoURL            string
 	AllowPrivateCalendarURLs bool
 	ClientFS            fs.FS
 	ControllerFS        fs.FS
@@ -141,12 +141,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/streams/{id}/go-live", s.handleGoLiveStream)
 	mux.HandleFunc("POST /api/streams/{id}/end", s.handleEndStream)
 	mux.HandleFunc("DELETE /api/streams/{id}", s.handleDeleteStream)
-	mux.HandleFunc("GET /api/search", s.handleStartpageSearch)
+	mux.HandleFunc("GET /api/search", s.handleBraveSearch)
 	mux.HandleFunc("GET /api/calendars", s.handleListCalendars)
 	mux.HandleFunc("POST /api/calendars", s.handleCreateCalendar)
 	mux.HandleFunc("GET /api/calendars/events", s.handleListAllCalendarEvents)
 	mux.HandleFunc("GET /api/calendars/{id}/events", s.handleListCalendarEvents)
 	mux.HandleFunc("DELETE /api/calendars/{id}", s.handleDeleteCalendar)
+	mux.HandleFunc("GET /api/locations", s.handleListLocations)
+	mux.HandleFunc("GET /api/locations/ip-approx", s.handleIPLocationApprox)
+	mux.HandleFunc("PUT /api/locations/settings", s.handleUpdateLocationSettings)
+	mux.HandleFunc("PUT /api/locations/me", s.handleUpdateOfflineLocation)
+	mux.HandleFunc("DELETE /api/locations/me", s.handleDeleteLocationFix)
 	mux.HandleFunc("POST /api/auth/verify-password", s.handleVerifyPassword)
 	mux.HandleFunc("GET /api/biometric/credentials", s.handleListBiometricCredentials)
 	mux.HandleFunc("DELETE /api/biometric/credentials/{id}", s.handleDeleteBiometricCredential)
@@ -255,6 +260,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"serverTranscribe":    s.transcribeEnabled(),
 		"controllerAiEnabled": st.AIEnabled,
 		"controllerAiModel":   st.AIModel,
+		"braveApiConfigured":  strings.TrimSpace(s.BraveAPIKey) != "",
 		"reactionEmojis":      store.AllowedReactionEmojis,
 	})
 }

@@ -173,6 +173,14 @@
           </span>
           <span class="nav-rail-label" data-i18n="navCalendar">Calendar</span>
         </button>
+
+        <button type="button" class="nav-rail-btn" data-nav-tab="location" role="tab" aria-selected="false" data-i18n-title="navLocation" title="Location Map">
+          <span class="nav-rail-ico">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>
+            <span id="rail-location-dot" class="rail-dot" hidden></span>
+          </span>
+          <span class="nav-rail-label" data-i18n="navLocation">Map</span>
+        </button>
       </div>
     </nav>
 
@@ -370,6 +378,25 @@
           </button>
           <div id="cal-channels-list"></div>
           <div id="cal-channels-empty" class="calls-empty" data-i18n="calEmptyChannels">No iCal calendars yet. Click + Add iCal to subscribe to any .ics / webcal:// URL or import an .ics file.</div>
+        </div>
+      </div>
+
+      <div id="sidebar-location-view" class="sidebar-location-view" hidden>
+        <div class="loc-pane-head">
+          <h3 data-i18n="locSidebarTitle">Locations</h3>
+          <button type="button" id="btn-loc-open-profile" class="btn ghost xs-btn" data-i18n="locSettingsBtn">⚙️ Share Settings</button>
+        </div>
+        <div class="loc-my-status-bar">
+          <span id="loc-my-mode-pill" class="loc-mode-pill is-off">🚫 Sharing Off</span>
+          <button type="button" id="btn-loc-refresh-gps" class="btn ghost xs-btn" hidden data-i18n="locUpdateNow">📍 Update</button>
+        </div>
+        <div id="loc-tag-actions" class="loc-tag-actions" hidden>
+          <button type="button" id="btn-loc-tag" class="btn primary xs-btn" data-i18n="locTagBtn">📌 Tag</button>
+          <button type="button" id="btn-loc-tag-delete" class="btn ghost xs-btn danger" hidden data-i18n="locTagDeleteBtn">🗑️ Delete</button>
+        </div>
+        <div id="loc-friends-scroll" class="list-pane loc-friends-scroll">
+          <div id="loc-friends-list"></div>
+          <div id="loc-empty" class="calls-empty" data-i18n="locEmptyList">No friends are currently sharing their location. Enable "Share Online (P2P)" or "Share Offline (Controller)" in your Profile popup to appear on the map.</div>
         </div>
       </div>
 
@@ -628,6 +655,67 @@
               </div>
               <div id="cal-detail-list" class="cal-detail-list"></div>
             </aside>
+          </div>
+        </div>
+      </div>
+
+      <!-- FRIENDS LOCATION MAP PANE -->
+      <div id="location-pane" class="location-pane" hidden>
+        <header class="loc-stage-toolbar">
+          <div class="loc-toolbar-left">
+            <button type="button" id="btn-loc-back" class="icon-btn mobile-only" aria-label="Back">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <div>
+              <strong data-i18n="locMapTitle">Friends Location Map</strong>
+              <span id="loc-pane-count" class="muted loc-pane-sub">0 people advertising</span>
+            </div>
+          </div>
+          <div class="loc-toolbar-right">
+            <div class="cal-view-switch" role="tablist" aria-label="Map style">
+              <button type="button" class="loc-style-btn active" data-map-style="dark" data-i18n="locStyleDark">Dark</button>
+              <button type="button" class="loc-style-btn" data-map-style="street" data-i18n="locStyleStreet">Street</button>
+              <button type="button" class="loc-style-btn" data-map-style="simple" data-i18n="locStyleSimple">Simple</button>
+            </div>
+          </div>
+        </header>
+
+        <div class="loc-map-wrap">
+          <div id="loc-map-stage" class="loc-map-stage"></div>
+
+          <!-- Tag Mode Placement Banner -->
+          <div id="loc-tag-banner" class="loc-tag-banner" hidden>
+            <span data-i18n="locTagBannerHint">📌 Click anywhere on the map to set your sticky location tag</span>
+            <div class="loc-tag-banner-btns">
+              <button type="button" id="btn-loc-tag-gps" class="btn primary xs-btn" data-i18n="locTagUseCurrent">📍 Use Current GPS/IP</button>
+              <button type="button" id="btn-loc-tag-cancel" class="btn ghost xs-btn" data-i18n="cancel">Cancel</button>
+            </div>
+          </div>
+
+          <!-- Map Navigation Controls -->
+          <div class="loc-nav-controls" aria-label="Map navigation controls">
+            <button type="button" id="btn-map-zoom-in" class="loc-nav-btn" title="Zoom in" aria-label="Zoom in">+</button>
+            <button type="button" id="btn-map-zoom-out" class="loc-nav-btn" title="Zoom out" aria-label="Zoom out">−</button>
+            <button type="button" id="btn-map-fit" class="loc-nav-btn" title="Fit all advertising friends" aria-label="Fit all friends">⌖</button>
+            <button type="button" id="btn-map-me" class="loc-nav-btn" title="Center on my location" aria-label="Center on me">◎</button>
+          </div>
+
+          <!-- Floating Selected Friend Detail Card -->
+          <div id="loc-detail-card" class="loc-detail-card" hidden>
+            <button type="button" id="btn-loc-detail-close" class="icon-btn xs loc-detail-close" aria-label="Close">✕</button>
+            <div class="loc-detail-head">
+              <div id="loc-detail-av" class="avatar sm"></div>
+              <div class="loc-detail-title">
+                <strong id="loc-detail-name">Friend</strong>
+                <span id="loc-detail-handle" class="muted">@friend</span>
+              </div>
+            </div>
+            <div id="loc-detail-badges" class="loc-detail-badges"></div>
+            <div id="loc-detail-coords" class="loc-detail-coords muted"></div>
+            <div class="loc-detail-actions">
+              <button type="button" id="btn-loc-detail-chat" class="btn primary xs-btn" data-i18n="locMessageFriend">💬 Message</button>
+              <a id="btn-loc-detail-osm" class="btn ghost xs-btn" href="#" target="_blank" rel="noopener noreferrer" data-i18n="locOpenMaps">Open Map ↗</a>
+            </div>
           </div>
         </div>
       </div>
@@ -1012,6 +1100,45 @@
       <input id="prof-nick" type="text" required />
       <label for="prof-bio" data-i18n="bio">Status / Bio</label>
       <input id="prof-bio" type="text" maxlength="200" placeholder="Available · Direct P2P Encrypted" />
+
+      <div class="prof-loc-box">
+        <div class="prof-loc-head">
+          <strong data-i18n="profLocTitle">📍 Location Sharing (GPS / Wi-Fi)</strong>
+          <button type="button" id="btn-prof-loc-now" class="btn ghost xs-btn" hidden data-i18n="locUpdateNow">📍 Update</button>
+        </div>
+        <div class="prof-loc-modes" role="radiogroup" aria-label="Location sharing mode">
+          <label class="prof-loc-opt">
+            <input type="radio" name="prof-loc-mode" value="off" checked />
+            <div>
+              <strong data-i18n="locModeOff">🚫 Off (Default)</strong>
+              <small class="muted" data-i18n="locModeOffSub">Never share your location. Clears any saved coordinates.</small>
+            </div>
+          </label>
+          <label class="prof-loc-opt">
+            <input type="radio" name="prof-loc-mode" value="online" />
+            <div>
+              <strong data-i18n="locModeOnline">⚡ Share Online (P2P)</strong>
+              <small class="muted" data-i18n="locModeOnlineSub">Exchange live GPS/Wi-Fi location directly P2P while online. Never saved on Controller.</small>
+            </div>
+          </label>
+          <label class="prof-loc-opt">
+            <input type="radio" name="prof-loc-mode" value="offline" />
+            <div>
+              <strong data-i18n="locModeOffline">☁️ Share Offline (Controller)</strong>
+              <small class="muted" data-i18n="locModeOfflineSub">Share live P2P + store last GPS/Wi-Fi location on Controller so friends see you offline.</small>
+            </div>
+          </label>
+          <label class="prof-loc-opt">
+            <input type="radio" name="prof-loc-mode" value="tag" />
+            <div>
+              <strong data-i18n="locModeTag">📌 Tag Mode (Manual Pin)</strong>
+              <small class="muted" data-i18n="locModeTagSub">No auto-tracking. Use the "Tag" button on the Map to set a sticky location until the next tag or "Delete".</small>
+            </div>
+          </label>
+        </div>
+        <small id="prof-loc-status" class="muted"></small>
+      </div>
+
       <p id="prof-error" class="form-error" hidden></p>
       <div class="modal-actions">
         <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
@@ -1044,11 +1171,18 @@
         <button type="button" class="icon-btn xs" data-close-modal>✕</button>
       </div>
       <p class="muted" data-i18n="installLede">Run OnlyUs like a native iPhone or Android app straight from your home screen.</p>
-      <button type="button" id="install-now-btn" class="btn primary full" hidden data-i18n="installNow">Install now</button>
+      <div class="install-quick-actions">
+        <button type="button" id="install-now-btn" class="btn primary full" hidden data-i18n="installNow">📲 Install App Now</button>
+        <div class="install-link-row">
+          <input id="install-url-input" type="text" readonly aria-label="App URL" />
+          <button type="button" id="btn-install-copy" class="btn ghost xs-btn">🔗 Copy Link</button>
+          <button type="button" id="btn-install-share" class="btn ghost xs-btn" hidden>📤 Share</button>
+        </div>
+      </div>
       <ul class="install-steps">
-        <li data-i18n="installIOS">On iPhone / iPad (Safari): tap the Share button (↑) at the bottom, then choose “Add to Home Screen”.</li>
-        <li data-i18n="installAndroid">On Android (Chrome): tap the browser menu (⋮) and choose “Install app” or “Add to Home screen”.</li>
-        <li data-i18n="installDesktop">On Desktop (Chrome / Edge): click the install icon in the address bar.</li>
+        <li id="install-step-ios" data-i18n="installIOS">🍎 <strong>iPhone / iPad (Safari):</strong> tap the Share button (↑) at the bottom, then choose “Add to Home Screen”.</li>
+        <li id="install-step-android" data-i18n="installAndroid">🤖 <strong>Android (Chrome):</strong> tap “Install App Now” above, or tap the browser menu (⋮) and choose “Install app”.</li>
+        <li id="install-step-desktop" data-i18n="installDesktop">💻 <strong>Desktop (Chrome / Edge):</strong> click the install icon in the address bar.</li>
       </ul>
     </div>
   </dialog>
@@ -1781,6 +1915,7 @@
   <script src="/static/streams.js"></script>
   <script src="/static/email.js"></script>
   <script src="/static/backup.js"></script>
+  <script src="/static/map.js"></script>
   <script src="/static/ai.js"></script>
   <script src="/static/app.js"></script>
 </body>

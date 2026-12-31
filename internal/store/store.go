@@ -333,6 +333,16 @@ func (s *Store) migrate() error {
 			created_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_chat_backups_user ON chat_backups(user_id, created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS user_locations (
+			user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			share_mode TEXT NOT NULL DEFAULT 'off',
+			lat REAL NOT NULL DEFAULT 0,
+			lng REAL NOT NULL DEFAULT 0,
+			accuracy REAL NOT NULL DEFAULT 0,
+			source TEXT NOT NULL DEFAULT '',
+			has_fix INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {

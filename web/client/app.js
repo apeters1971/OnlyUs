@@ -327,8 +327,34 @@
     document.querySelectorAll(".install-open").forEach((b) => {
       b.addEventListener("click", () => {
         $("install-now-btn").hidden = !installPrompt;
+        const urlInput = $("install-url-input");
+        if (urlInput) urlInput.value = window.location.origin + "/";
+        const shareBtn = $("btn-install-share");
+        if (shareBtn) shareBtn.hidden = !navigator.share;
+        const ua = navigator.userAgent || "";
+        const isIOS = /iPhone|iPad|iPod/i.test(ua);
+        const isAndroid = /Android/i.test(ua);
+        $("install-step-ios")?.classList.toggle("is-current-platform", isIOS);
+        $("install-step-android")?.classList.toggle("is-current-platform", isAndroid);
+        $("install-step-desktop")?.classList.toggle("is-current-platform", !isIOS && !isAndroid);
         $("install-dialog").showModal();
       });
+    });
+    $("btn-install-copy")?.addEventListener("click", async () => {
+      const link = window.location.origin + "/";
+      try {
+        await navigator.clipboard.writeText(link);
+        showToast("App link copied!");
+      } catch {
+        const inp = $("install-url-input");
+        if (inp) { inp.select(); document.execCommand?.("copy"); showToast("App link copied!"); }
+      }
+    });
+    $("btn-install-share")?.addEventListener("click", async () => {
+      if (!navigator.share) return;
+      try {
+        await navigator.share({ title: "OnlyUs", text: "Install OnlyUs Private Messenger", url: window.location.origin + "/" });
+      } catch {}
     });
     $("install-now-btn").addEventListener("click", async () => {
       if (!installPrompt) return;
@@ -883,6 +909,7 @@
     refreshStreams();
     initP2P();
     connectWS();
+    refreshLocations();
     clearInterval(localSweepTimer);
     localSweepTimer = setInterval(purgeExpiredLocalAttachments, 30000);
 
@@ -908,6 +935,7 @@
           if (typingActive && typingConvId) {
             emitP2PTypingProgress(true);
           }
+          onP2PPeerDirectForLocation(peerId);
         } else if (state === "idle") {
           // Clear any direct P2P typing indicator for a disconnected peer
           for (const [cid, perConv] of Array.from(typingPeers.entries())) {
@@ -915,6 +943,9 @@
             if (entry?.direct) {
               setPeerTyping(cid, peerId, false);
             }
+          }
+          if (p2pLocations.delete(peerId)) {
+            renderLocationUI(false);
           }
         }
         const cur = activeConv();
@@ -981,6 +1012,17 @@
           deliveredVia: data.deliveredVia || "p2p",
           seenAt: data.seenAt || "",
         });
+      },
+      onLocation: (peerId, data) => {
+        handleIncomingP2PLocation(peerId, data);
+      },
+      onLocationClear: (peerId) => {
+        if (p2pLocations.delete(peerId)) {
+          renderLocationUI(false);
+        }
+      },
+      onLocationReq: (peerId) => {
+        sendMyLocationP2PToPeer(peerId);
       },
       onMediaBlob: async (peerId, mediaId, encBytes) => {
         pendingP2PMedia.set(mediaId, encBytes);
@@ -1217,6 +1259,14 @@
           updateP2POnlyBanner();
         }
         renderSidebar();
+        if (!online) {
+          p2pLocations.delete(userId);
+        }
+        refreshLocations();
+        break;
+      }
+      case "locationUpdate": {
+        refreshLocations();
         break;
       }
       case "usersChanged": {
@@ -1876,15 +1926,18 @@
     const emailPane = $("email-pane");
     const socialPane = $("social-pane");
     const calendarPane = $("calendar-pane");
+    const locationPane = $("location-pane");
     const showSearch = navTab === "search";
     const showEmail = navTab === "email";
     const showSocial = navTab === "social";
     const showCalendar = navTab === "calendar";
+    const showLocation = navTab === "location";
     if (searchPane) searchPane.hidden = !showSearch;
     if (emailPane) emailPane.hidden = !showEmail;
     if (socialPane) socialPane.hidden = !showSocial;
     if (calendarPane) calendarPane.hidden = !showCalendar;
-    if (showSearch || showEmail || showSocial || showCalendar) {
+    if (locationPane) locationPane.hidden = !showLocation;
+    if (showSearch || showEmail || showSocial || showCalendar || showLocation) {
       $("empty-state").hidden = true;
       $("active-chat").hidden = true;
     } else {
@@ -1907,6 +1960,7 @@
     const socialView = $("sidebar-social-view");
     const emailView = $("sidebar-email-view");
     const calView = $("sidebar-calendar-view");
+    const locView = $("sidebar-location-view");
     const csView = $("sidebar-coming-soon");
     if (!chatView || !csView) return;
     chatView.hidden = navTab !== "chat";
@@ -1917,10 +1971,12 @@
     if (socialView) socialView.hidden = navTab !== "social";
     if (emailView) emailView.hidden = navTab !== "email";
     if (calView) calView.hidden = navTab !== "calendar";
+    if (locView) locView.hidden = navTab !== "location";
     csView.hidden = (
       navTab === "chat" || navTab === "call" || navTab === "video" ||
       navTab === "streams" || navTab === "status" || navTab === "search" ||
-      navTab === "social" || navTab === "email" || navTab === "calendar"
+      navTab === "social" || navTab === "email" || navTab === "calendar" ||
+      navTab === "location"
     );
 
     syncMainPane();
@@ -1963,6 +2019,15 @@
       renderCalendarSidebar();
       renderCalendarStage();
       refreshCalendars();
+      return;
+    }
+    if (navTab === "location" && locView) {
+      ensureLocationMap();
+      setTimeout(() => {
+        locationMap?.resize();
+        renderLocationUI(true);
+      }, 30);
+      refreshLocations(true);
       return;
     }
     const meta = NAV_TAB_META[navTab];
@@ -5454,15 +5519,22 @@
   }
 
   // --- Profile Modal ---
-  $("btn-my-profile").addEventListener("click", () => {
+  function openProfileDialog() {
     if (!me) return;
     renderAvatar($("prof-avatar"), me, false);
     $("prof-nick").value = me.nickname || "";
     $("prof-bio").value = me.bio || "";
     $("btn-prof-photo-del").hidden = !me.hasPhoto;
+    const mode = myLocationState.shareMode || "off";
+    document.querySelectorAll('input[name="prof-loc-mode"]').forEach((r) => {
+      r.checked = r.value === mode;
+    });
+    paintProfileLocationStatus();
     showErr($("prof-error"), "");
     $("profile-dialog").showModal();
-  });
+  }
+
+  $("btn-my-profile").addEventListener("click", openProfileDialog);
 
   $("btn-prof-photo").addEventListener("click", () => $("prof-photo-input").click());
   $("prof-photo-input").addEventListener("change", async (e) => {
@@ -5504,6 +5576,10 @@
       });
       me = res.user;
       paintMe();
+      const pickedMode = document.querySelector('input[name="prof-loc-mode"]:checked')?.value || "off";
+      if (pickedMode !== (myLocationState.shareMode || "off")) {
+        await applyMyLocationShareMode(pickedMode);
+      }
       $("profile-dialog").close();
     } catch (err) {
       showErr($("prof-error"), err.message);
@@ -6819,7 +6895,7 @@
     });
   });
 
-  // --- Private Web Search (Startpage rendered inside OnlyUs) ---
+  // --- Private Web Search (Brave Search) ---
   function loadSearchHistory() {
     try {
       const raw = localStorage.getItem(SEARCH_HIST_KEY);
@@ -6848,12 +6924,12 @@
       btn.type = "button";
       btn.className = "sp-history-item";
       btn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span>${escapeHtml(q)}</span>`;
-      btn.addEventListener("click", () => runStartpageSearch(q));
+      btn.addEventListener("click", () => runBraveSearch(q));
       list.appendChild(btn);
     }
   }
 
-  async function runStartpageSearch(rawQuery) {
+  async function runBraveSearch(rawQuery) {
     const q = String(rawQuery || "").trim();
     if (!q) return;
     lastSearchQuery = q;
@@ -6870,9 +6946,10 @@
     if (navTab !== "search") setNavTab("search");
     $("app-view").classList.add("in-chat");
 
+    const braveUrl = `https://search.brave.com/search?q=${encodeURIComponent(q)}`;
     const ext = $("sp-open-external");
     if (ext) {
-      ext.href = `https://search.brave.com/search?q=${encodeURIComponent(q)}`;
+      ext.href = braveUrl;
       ext.hidden = false;
     }
 
@@ -6880,6 +6957,33 @@
     const loadEl = $("search-loading");
     const frame = $("search-results-frame");
     if (emptyEl) emptyEl.hidden = true;
+
+    // When no server-side BRAVE_API_KEY is configured, Brave blocks server HTML proxies with a
+    // browser PoW CAPTCHA and forbids direct iframe embedding (frame-ancestors 'self').
+    // Open https://search.brave.com synchronously inside this click/submit gesture so the browser
+    // never blocks the tab, and show a clean Brave Search card inside OnlyUs!
+    if (!config?.braveApiConfigured) {
+      window.open(braveUrl, "_blank", "noopener,noreferrer");
+      if (loadEl) loadEl.hidden = true;
+      if (frame) {
+        frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0b1118;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;padding:24px;}
+.card{max-width:480px;text-align:center;background:#121b26;border:1px solid rgba(255,255,255,0.1);border-radius:18px;padding:28px 24px;}
+h2{margin:0 0 8px;font-size:19px;color:#fb542b;}
+p{margin:0 0 18px;color:#94a3b8;font-size:14px;line-height:1.5;}
+a{display:inline-block;padding:11px 20px;border-radius:999px;background:#fb542b;color:#fff;font-weight:700;text-decoration:none;}
+a:hover{filter:brightness(1.08);}
+code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;font-size:12px;}
+</style></head><body><div class="card">
+<h2>🦁 Brave Search · “${escapeHtml(q)}”</h2>
+<p>Opened directly on <strong>search.brave.com</strong> in a new browser tab.<br><small>Tip: set <code>BRAVE_API_KEY</code> on the server to render Brave Search results inline inside OnlyUs.</small></p>
+<a href="${escapeHtml(braveUrl)}" target="_blank" rel="noopener noreferrer">Open on search.brave.com ↗</a>
+</div></body></html>`;
+        frame.hidden = false;
+      }
+      return;
+    }
+
     if (frame) frame.hidden = true;
     if (loadEl) loadEl.hidden = false;
 
@@ -6902,15 +7006,15 @@
 
   $("sp-side-form")?.addEventListener("submit", (e) => {
     e.preventDefault();
-    runStartpageSearch($("sp-side-input")?.value);
+    runBraveSearch($("sp-side-input")?.value);
   });
   $("sp-main-form")?.addEventListener("submit", (e) => {
     e.preventDefault();
-    runStartpageSearch($("sp-main-input")?.value);
+    runBraveSearch($("sp-main-input")?.value);
   });
   $("sp-hero-form")?.addEventListener("submit", (e) => {
     e.preventDefault();
-    runStartpageSearch($("sp-hero-input")?.value);
+    runBraveSearch($("sp-hero-input")?.value);
   });
   $("btn-sp-clear-history")?.addEventListener("click", () => {
     searchHistory = [];
@@ -9381,6 +9485,745 @@
     } finally {
       if (btn) btn.disabled = false;
     }
+  });
+
+  // =========================================================================
+  // FRIENDS LOCATION MAP (P2P Online Beacons + Controller Offline Storage)
+  // =========================================================================
+  const p2pLocations = new Map(); // userId -> { lat, lng, accuracy, source, updatedAt }
+  let controllerLocations = [];
+  let onlineLocationSharers = [];
+  let myLocationState = {
+    shareMode: "off",
+    lat: null,
+    lng: null,
+    accuracy: null,
+    source: "",
+    updatedAt: "",
+    error: "",
+  };
+  let locationMap = null;
+  let selectedLocationUserId = "";
+  let geoWatchId = null;
+  let lastControllerLocPushMs = 0;
+
+  function ensureLocationMap() {
+    if (locationMap || !window.MAPP_MAP) return;
+    const stage = $("loc-map-stage");
+    if (!stage) return;
+    locationMap = window.MAPP_MAP.create(stage, {
+      style: "dark",
+      renderAvatar: (el, userObj) => renderAvatar(el, userObj, false),
+      onPinClick: (pin) => {
+        selectedLocationUserId = pin ? pin.userId : "";
+        renderLocationDetailCard(pin);
+        renderLocationSidebarList();
+      },
+    });
+  }
+
+  function formatLocationSource(src) {
+    if (src === "gps") return "GPS";
+    if (src === "ip") return "IP";
+    if (src === "tag") return "Manual Tag";
+    return "Wi-Fi";
+  }
+
+  let tagPickActive = false;
+
+  function setTagPickMode(enabled) {
+    tagPickActive = !!enabled && myLocationState.shareMode === "tag";
+    const banner = $("loc-tag-banner");
+    const tagBtn = $("btn-loc-tag");
+    if (banner) banner.hidden = !tagPickActive;
+    if (tagBtn) tagBtn.classList.toggle("is-active", tagPickActive);
+    ensureLocationMap();
+    locationMap?.setPickMode(tagPickActive, (lat, lng) => {
+      saveManualTagLocation(lat, lng, 0);
+    });
+  }
+
+  async function saveManualTagLocation(lat, lng, accuracy = 0) {
+    if (myLocationState.shareMode !== "tag") return;
+    try {
+      const res = await api("/api/locations/me", {
+        method: "PUT",
+        body: JSON.stringify({ lat, lng, accuracy, source: "tag" }),
+      });
+      const saved = res.mySetting || {};
+      myLocationState.lat = saved.lat ?? lat;
+      myLocationState.lng = saved.lng ?? lng;
+      myLocationState.accuracy = saved.accuracy ?? accuracy;
+      myLocationState.source = "tag";
+      myLocationState.place = "";
+      myLocationState.updatedAt = saved.updatedAt || new Date().toISOString();
+      myLocationState.error = "";
+      setTagPickMode(false);
+      paintProfileLocationStatus();
+      paintLocationModePill();
+      await refreshLocations(false);
+      ensureLocationMap();
+      locationMap?.focus(myLocationState.lat, myLocationState.lng, 13);
+      showToast("📌 Location tagged! Sticks until next tag or Delete.");
+    } catch (err) {
+      showToast(err.message || "Failed to save location tag");
+    }
+  }
+
+  async function deleteManualTagLocation() {
+    try {
+      await api("/api/locations/me", { method: "DELETE" });
+      myLocationState.lat = null;
+      myLocationState.lng = null;
+      myLocationState.accuracy = null;
+      myLocationState.source = "";
+      myLocationState.place = "";
+      myLocationState.updatedAt = "";
+      setTagPickMode(false);
+      paintProfileLocationStatus();
+      paintLocationModePill();
+      await refreshLocations(false);
+      showToast("🗑️ Location tag deleted");
+    } catch (err) {
+      showToast(err.message || "Failed to delete location tag");
+    }
+  }
+
+  async function tagWithCurrentPosition() {
+    if (myLocationState.shareMode !== "tag") return;
+    showToast("Detecting current position for tag…");
+    const tryIP = async () => {
+      try {
+        const res = await api("/api/locations/ip-approx");
+        if (typeof res.lat === "number" && typeof res.lng === "number") {
+          await saveManualTagLocation(res.lat, res.lng, Number(res.accuracy) || 10000);
+          return;
+        }
+      } catch {}
+      showToast("Click anywhere on the map to drop your tag");
+    };
+    if (!navigator.geolocation) {
+      await tryIP();
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => saveManualTagLocation(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy || 0),
+      () => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => saveManualTagLocation(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy || 0),
+          () => { tryIP(); },
+          { enableHighAccuracy: false, maximumAge: 60000, timeout: 8000 }
+        );
+      },
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 7000 }
+    );
+  }
+
+  function paintProfileLocationStatus() {
+    const stEl = $("prof-loc-status");
+    const btnNow = $("btn-prof-loc-now");
+    const mode = document.querySelector('input[name="prof-loc-mode"]:checked')?.value || myLocationState.shareMode || "off";
+    if (btnNow) btnNow.hidden = mode === "off" || mode === "tag";
+    if (!stEl) return;
+    if (mode === "off") {
+      stEl.textContent = "Location sharing is disabled (default).";
+    } else if (mode === "tag") {
+      if (myLocationState.shareMode === "tag" && myLocationState.lat !== null && myLocationState.lng !== null) {
+        stEl.textContent = `📌 Sticky tag active · ${myLocationState.lat.toFixed(4)}, ${myLocationState.lng.toFixed(4)} (use Tag / Delete on the Map)`;
+      } else {
+        stEl.textContent = "Tag Mode: no auto-tracking. Open the Map tab and press 📌 Tag to set a sticky location.";
+      }
+    } else if (myLocationState.lat !== null && myLocationState.lng !== null) {
+      const src = formatLocationSource(myLocationState.source);
+      const acc = myLocationState.accuracy
+        ? (myLocationState.accuracy >= 1000
+          ? `~${(myLocationState.accuracy / 1000).toFixed(0)} km`
+          : `±${Math.round(myLocationState.accuracy)} m`)
+        : "";
+      const place = myLocationState.place ? ` · ${myLocationState.place}` : "";
+      stEl.textContent = `✓ Active (${src}${place}${acc ? " · " + acc : ""}) · ${myLocationState.lat.toFixed(4)}, ${myLocationState.lng.toFixed(4)}`;
+    } else if (myLocationState.error) {
+      stEl.textContent = `⚠️ ${myLocationState.error}`;
+    } else {
+      stEl.textContent = "Acquiring GPS / Wi-Fi / IP location…";
+    }
+  }
+
+  function paintLocationModePill() {
+    const pill = $("loc-my-mode-pill");
+    const btnRef = $("btn-loc-refresh-gps");
+    const tagBar = $("loc-tag-actions");
+    const tagDelBtn = $("btn-loc-tag-delete");
+    if (!pill) return;
+    const mode = myLocationState.shareMode || "off";
+    pill.className = "loc-mode-pill " + (
+      mode === "online" ? "is-online" :
+      mode === "offline" ? "is-offline" :
+      mode === "tag" ? "is-tag" : "is-off"
+    );
+    if (mode === "online") pill.textContent = "⚡ Sharing Online (P2P)";
+    else if (mode === "offline") pill.textContent = "☁️ Sharing Offline (Controller)";
+    else if (mode === "tag") pill.textContent = "📌 Tag Mode";
+    else pill.textContent = "🚫 Sharing Off";
+    if (btnRef) btnRef.hidden = mode === "off" || mode === "tag";
+    if (tagBar) tagBar.hidden = mode !== "tag";
+    if (tagDelBtn) tagDelBtn.hidden = !(mode === "tag" && myLocationState.lat !== null && myLocationState.lng !== null);
+    if (mode !== "tag" && tagPickActive) setTagPickMode(false);
+  }
+
+  function sendMyLocationP2PToPeer(peerId) {
+    if (!peerId || !me) return;
+    const mode = myLocationState.shareMode;
+    if (mode !== "online" && mode !== "offline") return;
+    if (myLocationState.lat === null || myLocationState.lng === null) return;
+    P2P.sendPacket(peerId, {
+      type: "location",
+      data: {
+        lat: myLocationState.lat,
+        lng: myLocationState.lng,
+        accuracy: myLocationState.accuracy || 0,
+        source: myLocationState.source || "wifi",
+        shareMode: mode,
+        updatedAt: myLocationState.updatedAt || new Date().toISOString(),
+      },
+    });
+  }
+
+  function broadcastMyLocationP2P() {
+    if (!me) return;
+    const mode = myLocationState.shareMode;
+    for (const c of contacts) {
+      if (c.isDemo || !c.online) continue;
+      if (mode === "off") {
+        P2P.sendPacket(c.id, { type: "locationClear", data: {} });
+      } else {
+        sendMyLocationP2PToPeer(c.id);
+      }
+    }
+  }
+
+  function connectP2PForOnlineLocations() {
+    if (!me) return;
+    const targets = new Set(onlineLocationSharers || []);
+    // If we ourselves are sharing online/offline, connect to online contacts so they receive our P2P beacon!
+    if (myLocationState.shareMode === "online" || myLocationState.shareMode === "offline") {
+      for (const c of contacts) {
+        if (!c.isDemo && c.online) targets.add(c.id);
+      }
+    }
+    for (const uid of targets) {
+      if (!uid || uid === me.id) continue;
+      const contact = findContact(uid);
+      if (contact?.isDemo) continue;
+      if (P2P.stateOf(uid) === "direct") {
+        sendMyLocationP2PToPeer(uid);
+        P2P.sendPacket(uid, { type: "locationReq", data: {} });
+      } else if (contact?.online || onlineLocationSharers.includes(uid)) {
+        const dm = conversations.find((cv) => !isGroupConv(cv) && cv.peer?.id === uid);
+        P2P.ensureConnection(uid, dm?.id || "loc");
+      }
+    }
+  }
+
+  function onP2PPeerDirectForLocation(peerId) {
+    sendMyLocationP2PToPeer(peerId);
+    if (onlineLocationSharers.includes(peerId) || navTab === "location") {
+      P2P.sendPacket(peerId, { type: "locationReq", data: {} });
+    }
+  }
+
+  function handleIncomingP2PLocation(peerId, data) {
+    if (!peerId || !data || typeof data.lat !== "number" || typeof data.lng !== "number") return;
+    if (!Number.isFinite(data.lat) || !Number.isFinite(data.lng)) return;
+    if (data.lat < -90 || data.lat > 90 || data.lng < -180 || data.lng > 180) return;
+    p2pLocations.set(peerId, {
+      lat: data.lat,
+      lng: data.lng,
+      accuracy: Number(data.accuracy) || 0,
+      source: data.source === "gps" ? "gps" : (data.source === "ip" ? "ip" : "wifi"),
+      shareMode: data.shareMode || "online",
+      updatedAt: data.updatedAt || new Date().toISOString(),
+    });
+    renderLocationUI(false);
+  }
+
+  async function pushMyLocationController(force = false) {
+    if (myLocationState.shareMode !== "offline") return;
+    if (myLocationState.lat === null || myLocationState.lng === null) return;
+    const nowMs = Date.now();
+    if (!force && nowMs - lastControllerLocPushMs < 20000) return;
+    lastControllerLocPushMs = nowMs;
+    try {
+      await api("/api/locations/me", {
+        method: "PUT",
+        body: JSON.stringify({
+          lat: myLocationState.lat,
+          lng: myLocationState.lng,
+          accuracy: myLocationState.accuracy || 0,
+          source: myLocationState.source || "wifi",
+        }),
+      });
+    } catch {}
+  }
+
+  let ipFallbackInFlight = false;
+
+  async function resolveIPFallbackLocation(forceControllerPush = false, geoReason = "") {
+    if (ipFallbackInFlight) return;
+    if (myLocationState.shareMode === "off") return;
+    // Never downgrade an already acquired GPS/Wi-Fi fix to coarse IP
+    if (myLocationState.lat !== null && (myLocationState.source === "gps" || myLocationState.source === "wifi")) {
+      return;
+    }
+    ipFallbackInFlight = true;
+    try {
+      const res = await api("/api/locations/ip-approx");
+      if (myLocationState.shareMode === "off") return;
+      if (typeof res.lat !== "number" || typeof res.lng !== "number") {
+        throw new Error("Invalid IP location response");
+      }
+      myLocationState.lat = res.lat;
+      myLocationState.lng = res.lng;
+      myLocationState.accuracy = Number(res.accuracy) || 10000;
+      myLocationState.source = "ip";
+      myLocationState.place = [res.city, res.country].filter(Boolean).join(", ");
+      myLocationState.updatedAt = new Date().toISOString();
+      myLocationState.error = "";
+      paintProfileLocationStatus();
+      broadcastMyLocationP2P();
+      if (myLocationState.shareMode === "offline") {
+        pushMyLocationController(forceControllerPush);
+      }
+      renderLocationUI(false);
+    } catch (err) {
+      myLocationState.error = geoReason || err?.message || "Unable to determine GPS, Wi-Fi, or IP location.";
+      paintProfileLocationStatus();
+    } finally {
+      ipFallbackInFlight = false;
+    }
+  }
+
+  function onGeoPosition(pos) {
+    const { latitude, longitude, accuracy } = pos.coords || {};
+    if (typeof latitude !== "number" || typeof longitude !== "number") return;
+    myLocationState.lat = latitude;
+    myLocationState.lng = longitude;
+    myLocationState.accuracy = typeof accuracy === "number" ? accuracy : 0;
+    myLocationState.source = accuracy && accuracy <= 65 ? "gps" : "wifi";
+    myLocationState.place = "";
+    myLocationState.updatedAt = new Date().toISOString();
+    myLocationState.error = "";
+    paintProfileLocationStatus();
+    broadcastMyLocationP2P();
+    if (myLocationState.shareMode === "offline") {
+      pushMyLocationController(false);
+    }
+    renderLocationUI(false);
+  }
+
+  function onGeoError(err) {
+    const reason = err?.message || "GPS / Wi-Fi geolocation unavailable.";
+    if (myLocationState.shareMode !== "off") {
+      resolveIPFallbackLocation(true, reason);
+    } else {
+      myLocationState.error = reason;
+      paintProfileLocationStatus();
+    }
+  }
+
+  function stopGeoWatch() {
+    if (geoWatchId !== null && navigator.geolocation) {
+      try { navigator.geolocation.clearWatch(geoWatchId); } catch {}
+    }
+    geoWatchId = null;
+  }
+
+  function startGeoWatch() {
+    stopGeoWatch();
+    if (!navigator.geolocation) {
+      resolveIPFallbackLocation(true, "Browser GPS unavailable — using IP approximation.");
+      return;
+    }
+    requestSingleGeoFix(false);
+    try {
+      geoWatchId = navigator.geolocation.watchPosition(onGeoPosition, onGeoError, {
+        enableHighAccuracy: true,
+        maximumAge: 15000,
+        timeout: 20000,
+      });
+    } catch {
+      resolveIPFallbackLocation(true);
+    }
+  }
+
+  function requestSingleGeoFix(forceControllerPush = true) {
+    if (!navigator.geolocation) {
+      resolveIPFallbackLocation(forceControllerPush, "Browser GPS unavailable — using IP approximation.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        onGeoPosition(pos);
+        if (forceControllerPush && myLocationState.shareMode === "offline") {
+          pushMyLocationController(true);
+        }
+      },
+      () => {
+        // Fallback 1: network / Wi-Fi coarse accuracy when high-accuracy GPS isn't available
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            onGeoPosition(pos);
+            if (forceControllerPush && myLocationState.shareMode === "offline") {
+              pushMyLocationController(true);
+            }
+          },
+          (err) => {
+            // Fallback 2: approximate location from public IP when GPS/Wi-Fi is disabled or denied
+            resolveIPFallbackLocation(forceControllerPush, err?.message || "GPS / Wi-Fi disabled");
+          },
+          { enableHighAccuracy: false, maximumAge: 60000, timeout: 10000 }
+        );
+      },
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 8000 }
+    );
+  }
+
+  async function applyMyLocationShareMode(mode) {
+    const res = await api("/api/locations/settings", {
+      method: "PUT",
+      body: JSON.stringify({ shareMode: mode }),
+    });
+    const saved = res.mySetting || { shareMode: mode };
+    myLocationState.shareMode = saved.shareMode || "off";
+    myLocationState.error = "";
+    if (myLocationState.shareMode === "off" || myLocationState.shareMode === "tag") {
+      stopGeoWatch();
+      if (myLocationState.shareMode === "tag" && saved.hasFix) {
+        myLocationState.lat = saved.lat;
+        myLocationState.lng = saved.lng;
+        myLocationState.accuracy = saved.accuracy || 0;
+        myLocationState.source = "tag";
+        myLocationState.updatedAt = saved.updatedAt || "";
+      } else {
+        myLocationState.lat = null;
+        myLocationState.lng = null;
+        myLocationState.accuracy = null;
+        myLocationState.source = "";
+        myLocationState.place = "";
+        myLocationState.updatedAt = "";
+      }
+      // Clear any previous live P2P beacon when leaving online/offline live modes
+      for (const c of contacts) {
+        if (!c.isDemo && c.online) P2P.sendPacket(c.id, { type: "locationClear", data: {} });
+      }
+      showToast(
+        myLocationState.shareMode === "tag"
+          ? "Tag Mode enabled — press 📌 Tag in the Map submenu to set your location"
+          : "Location sharing turned off"
+      );
+    } else {
+      startGeoWatch();
+      connectP2PForOnlineLocations();
+      showToast(
+        myLocationState.shareMode === "online"
+          ? "Sharing live location P2P while online"
+          : "Sharing live P2P + offline location via Controller"
+      );
+    }
+    paintLocationModePill();
+    paintProfileLocationStatus();
+    await refreshLocations(navTab === "location");
+  }
+
+  async function refreshLocations(autoFit = false) {
+    if (!me) return;
+    try {
+      const res = await api("/api/locations");
+      const my = res.mySetting || { shareMode: "off" };
+      const prevMode = myLocationState.shareMode;
+      myLocationState.shareMode = my.shareMode || "off";
+      if (my.shareMode === "tag") {
+        stopGeoWatch();
+        if (my.hasFix) {
+          myLocationState.lat = my.lat;
+          myLocationState.lng = my.lng;
+          myLocationState.accuracy = my.accuracy || 0;
+          myLocationState.source = "tag";
+          myLocationState.updatedAt = my.updatedAt || "";
+        } else {
+          myLocationState.lat = null;
+          myLocationState.lng = null;
+          myLocationState.accuracy = null;
+          myLocationState.source = "";
+          myLocationState.updatedAt = "";
+        }
+      } else if (my.shareMode === "offline" && my.hasFix && myLocationState.lat === null) {
+        myLocationState.lat = my.lat;
+        myLocationState.lng = my.lng;
+        myLocationState.accuracy = my.accuracy;
+        myLocationState.source = my.source || "wifi";
+        myLocationState.updatedAt = my.updatedAt || "";
+      }
+      controllerLocations = Array.isArray(res.controllerLocations) ? res.controllerLocations : [];
+      onlineLocationSharers = Array.isArray(res.onlineSharers) ? res.onlineSharers : [];
+
+      if ((myLocationState.shareMode === "online" || myLocationState.shareMode === "offline") && geoWatchId === null) {
+        startGeoWatch();
+      } else if ((myLocationState.shareMode === "off" || myLocationState.shareMode === "tag") && prevMode !== myLocationState.shareMode) {
+        stopGeoWatch();
+      }
+      connectP2PForOnlineLocations();
+      paintLocationModePill();
+      renderLocationUI(autoFit);
+    } catch {}
+  }
+
+  function getMergedLocations() {
+    if (!me) return [];
+    const byUser = new Map();
+
+    // 1. Offline & manual Tag locations served by the Controller
+    for (const c of controllerLocations) {
+      byUser.set(c.userId, {
+        ...c,
+        transport: c.transport || (c.shareMode === "tag" ? "tag" : "controller"),
+      });
+    }
+
+    // 2. Live online P2P beacons (override controller snapshot when peer is online!)
+    for (const [uid, loc] of p2pLocations.entries()) {
+      const person = findContact(uid);
+      if (!person || !person.online) continue;
+      byUser.set(uid, {
+        userId: uid,
+        handle: person.handle || "",
+        nickname: person.nickname || "Friend",
+        bio: person.bio || "",
+        hasPhoto: !!person.hasPhoto,
+        shareMode: loc.shareMode || "online",
+        online: true,
+        isSelf: false,
+        transport: "p2p",
+        lat: loc.lat,
+        lng: loc.lng,
+        accuracy: loc.accuracy || 0,
+        source: loc.source || "wifi",
+        updatedAt: loc.updatedAt || "",
+      });
+    }
+
+    // 3. Our own pin (live GPS/Wi-Fi/IP or manual sticky Tag)
+    if (
+      (myLocationState.shareMode === "online" || myLocationState.shareMode === "offline" || myLocationState.shareMode === "tag") &&
+      myLocationState.lat !== null &&
+      myLocationState.lng !== null
+    ) {
+      byUser.set(me.id, {
+        userId: me.id,
+        handle: me.handle || "",
+        nickname: me.nickname || "Me",
+        bio: me.bio || "",
+        hasPhoto: !!me.hasPhoto,
+        shareMode: myLocationState.shareMode,
+        online: true,
+        isSelf: true,
+        transport: myLocationState.shareMode === "tag" ? "tag" : (myLocationState.shareMode === "online" ? "p2p" : "controller"),
+        lat: myLocationState.lat,
+        lng: myLocationState.lng,
+        accuracy: myLocationState.accuracy || 0,
+        source: myLocationState.shareMode === "tag" ? "tag" : (myLocationState.source || "wifi"),
+        updatedAt: myLocationState.updatedAt || new Date().toISOString(),
+      });
+    }
+
+    return Array.from(byUser.values()).sort((a, b) => {
+      if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return (a.nickname || "").localeCompare(b.nickname || "");
+    });
+  }
+
+  function formatRelativeAgo(iso) {
+    if (!iso) return "";
+    const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+    if (diffSec < 45) return "Just now";
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+    return `${Math.floor(diffSec / 86400)}d ago`;
+  }
+
+  function renderLocationDetailCard(pin) {
+    const card = $("loc-detail-card");
+    if (!card) return;
+    if (!pin) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    renderAvatar($("loc-detail-av"), { id: pin.userId, nickname: pin.nickname, hasPhoto: pin.hasPhoto }, false);
+    $("loc-detail-name").textContent = pin.isSelf ? `${pin.nickname} (You)` : pin.nickname;
+    $("loc-detail-handle").textContent = pin.handle ? `@${pin.handle}` : "";
+
+    const isP2P = pin.transport === "p2p";
+    const isTag = pin.transport === "tag";
+    const srcLabel = formatLocationSource(pin.source);
+    const statusLabel = pin.online ? "Online" : "Offline";
+    const accLabel = pin.accuracy
+      ? (pin.accuracy >= 1000 ? `~${(pin.accuracy / 1000).toFixed(0)} km` : `±${Math.round(pin.accuracy)} m`)
+      : "";
+    const badges = $("loc-detail-badges");
+    badges.innerHTML = `
+      <span class="loc-badge ${isTag ? "is-tag" : (isP2P ? "is-p2p" : "is-ctrl")}">${isTag ? "📌 Sticky Tag" : (isP2P ? "⚡ P2P Live" : "☁️ Controller")}</span>
+      <span class="loc-badge ${pin.online ? "is-p2p" : "is-ctrl"}">${statusLabel} · ${srcLabel}</span>
+      ${accLabel ? `<span class="loc-badge is-ctrl">${accLabel}</span>` : ""}
+      ${pin.updatedAt ? `<span class="loc-badge is-ctrl">${escapeHtml(formatRelativeAgo(pin.updatedAt))}</span>` : ""}
+    `;
+    $("loc-detail-coords").textContent = `${pin.lat.toFixed(5)}, ${pin.lng.toFixed(5)}`;
+    const chatBtn = $("btn-loc-detail-chat");
+    if (chatBtn) {
+      chatBtn.hidden = !!pin.isSelf;
+      chatBtn.dataset.uid = pin.userId;
+    }
+    const osmLink = $("btn-loc-detail-osm");
+    if (osmLink) {
+      osmLink.href = `https://www.openstreetmap.org/?mlat=${encodeURIComponent(pin.lat)}&mlon=${encodeURIComponent(pin.lng)}#map=14/${encodeURIComponent(pin.lat)}/${encodeURIComponent(pin.lng)}`;
+    }
+  }
+
+  function renderLocationSidebarList() {
+    const list = $("loc-friends-list");
+    const empty = $("loc-empty");
+    const pins = getMergedLocations();
+    if (!list) return;
+    list.innerHTML = "";
+    if (empty) empty.hidden = pins.length > 0;
+
+    for (const p of pins) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "loc-friend-row" + (p.userId === selectedLocationUserId ? " selected" : "");
+      const av = document.createElement("div");
+      av.className = "avatar sm";
+      renderAvatar(av, { id: p.userId, nickname: p.nickname, hasPhoto: p.hasPhoto }, false);
+
+      let distStr = "";
+      if (!p.isSelf && myLocationState.lat !== null && myLocationState.lng !== null && window.MAPP_MAP) {
+        const km = window.MAPP_MAP.haversineKm(myLocationState.lat, myLocationState.lng, p.lat, p.lng);
+        distStr = km < 1 ? `${Math.round(km * 1000)} m away · ` : `${km < 10 ? km.toFixed(1) : Math.round(km)} km away · `;
+      }
+      const isP2P = p.transport === "p2p";
+      const isTag = p.transport === "tag";
+      const body = document.createElement("div");
+      body.className = "loc-friend-body";
+      body.innerHTML = `
+        <div class="loc-friend-top">
+          <strong>${escapeHtml(p.isSelf ? `${p.nickname} (You)` : p.nickname)}</strong>
+          <span class="loc-badge ${isTag ? "is-tag" : (isP2P ? "is-p2p" : "is-ctrl")}">${isTag ? "📌 Tag" : (isP2P ? "⚡ P2P" : (p.online ? "☁️ Online" : "☁️ Offline"))}</span>
+        </div>
+        <div class="loc-friend-meta">${escapeHtml(distStr)}${formatLocationSource(p.source)}${p.updatedAt ? " · " + escapeHtml(formatRelativeAgo(p.updatedAt)) : ""}</div>
+      `;
+      btn.append(av, body);
+      btn.addEventListener("click", () => {
+        selectedLocationUserId = p.userId;
+        ensureLocationMap();
+        $("app-view").classList.add("in-chat");
+        locationMap?.setSelected(p.userId);
+        locationMap?.focus(p.lat, p.lng, 13);
+        renderLocationDetailCard(p);
+        renderLocationSidebarList();
+      });
+      list.appendChild(btn);
+    }
+  }
+
+  function renderLocationUI(autoFit = false) {
+    const pins = getMergedLocations();
+    const dot = $("rail-location-dot");
+    if (dot) dot.hidden = pins.length === 0;
+    const countEl = $("loc-pane-count");
+    if (countEl) {
+      countEl.textContent = pins.length === 1 ? "1 person advertising" : `${pins.length} people advertising`;
+    }
+    paintLocationModePill();
+    renderLocationSidebarList();
+    if (navTab === "location") {
+      ensureLocationMap();
+      locationMap?.setPins(pins, autoFit);
+      const selected = pins.find((p) => p.userId === selectedLocationUserId) || null;
+      if (!selected && selectedLocationUserId) {
+        selectedLocationUserId = "";
+        renderLocationDetailCard(null);
+      } else if (selected) {
+        renderLocationDetailCard(selected);
+      }
+    }
+  }
+
+  document.querySelectorAll('input[name="prof-loc-mode"]').forEach((r) => {
+    r.addEventListener("change", paintProfileLocationStatus);
+  });
+  $("btn-prof-loc-now")?.addEventListener("click", () => requestSingleGeoFix(true));
+  $("btn-loc-refresh-gps")?.addEventListener("click", () => {
+    requestSingleGeoFix(true);
+    showToast("Updating GPS / Wi-Fi location…");
+  });
+  $("btn-loc-tag")?.addEventListener("click", () => {
+    $("app-view").classList.add("in-chat");
+    setTagPickMode(!tagPickActive);
+  });
+  $("btn-loc-tag-gps")?.addEventListener("click", () => tagWithCurrentPosition());
+  $("btn-loc-tag-cancel")?.addEventListener("click", () => setTagPickMode(false));
+  $("btn-loc-tag-delete")?.addEventListener("click", () => deleteManualTagLocation());
+  $("btn-loc-open-profile")?.addEventListener("click", openProfileDialog);
+  $("btn-loc-back")?.addEventListener("click", () => $("app-view").classList.remove("in-chat"));
+  $("btn-loc-detail-close")?.addEventListener("click", () => {
+    selectedLocationUserId = "";
+    locationMap?.setSelected("");
+    renderLocationDetailCard(null);
+    renderLocationSidebarList();
+  });
+  $("btn-loc-detail-chat")?.addEventListener("click", async () => {
+    const uid = $("btn-loc-detail-chat")?.dataset?.uid;
+    if (!uid || uid === me?.id) return;
+    setNavTab("chat");
+    const existing = conversations.find((c) => !isGroupConv(c) && c.peer?.id === uid);
+    if (existing) {
+      openConversation(existing.id);
+    } else {
+      try {
+        const res = await api("/api/conversations/dm", {
+          method: "POST",
+          body: JSON.stringify({ peerId: uid }),
+        });
+        await refreshLists();
+        if (res.conversation?.id) openConversation(res.conversation.id);
+      } catch (err) {
+        showToast(err.message || "Could not open chat");
+      }
+    }
+  });
+
+  $("btn-map-zoom-in")?.addEventListener("click", () => locationMap?.zoomIn());
+  $("btn-map-zoom-out")?.addEventListener("click", () => locationMap?.zoomOut());
+  $("btn-map-fit")?.addEventListener("click", () => locationMap?.fitToPins());
+  $("btn-map-me")?.addEventListener("click", () => {
+    if (myLocationState.lat !== null && myLocationState.lng !== null) {
+      locationMap?.focus(myLocationState.lat, myLocationState.lng, 13.5);
+    } else if (myLocationState.shareMode === "off") {
+      showToast("Enable Location Sharing in your Profile popup first");
+      openProfileDialog();
+    } else {
+      requestSingleGeoFix(true);
+      showToast("Acquiring GPS / Wi-Fi location…");
+    }
+  });
+  document.querySelectorAll(".loc-style-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const style = btn.dataset.mapStyle || "dark";
+      document.querySelectorAll(".loc-style-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      ensureLocationMap();
+      locationMap?.setStyle(style);
+    });
   });
 
   // --- Init ---
