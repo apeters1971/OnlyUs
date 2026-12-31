@@ -11,12 +11,18 @@
         document.documentElement.dataset.theme = t;
       }
     } catch (e) {}
+    window.__onlyusInstallPrompt = null;
+    window.addEventListener("beforeinstallprompt", function (e) {
+      e.preventDefault();
+      window.__onlyusInstallPrompt = e;
+      window.dispatchEvent(new CustomEvent("onlyus-install-ready"));
+    });
   </script>
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="OnlyUs" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>OnlyUs · Direct P2P Messenger</title>
-  <link rel="manifest" href="/manifest.webmanifest?v=onlyus2" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/favicon.ico?v=onlyus2" sizes="any" />
   <link rel="icon" href="/static/icon-192.png?v=onlyus2" type="image/png" sizes="192x192" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=onlyus2" />
@@ -1174,6 +1180,7 @@
       <p class="muted" data-i18n="installLede">Run OnlyUs like a native iPhone or Android app straight from your home screen.</p>
       <div class="install-quick-actions">
         <button type="button" id="install-now-btn" class="btn primary full" hidden data-i18n="installNow">📲 Install App Now</button>
+        <p id="install-status-hint" class="muted install-status-hint" hidden></p>
         <div class="install-link-row">
           <input id="install-url-input" type="text" readonly aria-label="App URL" />
           <button type="button" id="btn-install-copy" class="btn ghost xs-btn">🔗 Copy Link</button>

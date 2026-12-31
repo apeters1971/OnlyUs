@@ -6463,6 +6463,13 @@ dialog.modal.modal-wide {
   gap: 8px;
   margin-bottom: 10px;
 }
+.install-status-hint {
+  margin: 0;
+  font-size: 0.78rem;
+}
+.icon-btn.install-open.install-ready {
+  color: var(--accent);
+}
 .install-link-row {
   display: flex;
   align-items: center;

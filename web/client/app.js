@@ -314,19 +314,61 @@
         }
       });
     }
+
+    const isStandalone = () =>
+      window.matchMedia?.("(display-mode: standalone)")?.matches || window.navigator.standalone === true;
+
+    const syncInstallUI = () => {
+      if (!installPrompt && window.__onlyusInstallPrompt) {
+        installPrompt = window.__onlyusInstallPrompt;
+      }
+      const btn = $("install-now-btn");
+      const hint = $("install-status-hint");
+      if (btn) btn.hidden = !installPrompt;
+      document.querySelectorAll(".install-open").forEach((b) => {
+        b.classList.toggle("install-ready", !!installPrompt);
+      });
+      if (!hint) return;
+      if (isStandalone()) {
+        hint.textContent = "✓ OnlyUs is already running as an installed app.";
+        hint.hidden = false;
+      } else if (installPrompt) {
+        hint.textContent = "✓ One-tap Home Screen install is ready on this device.";
+        hint.hidden = false;
+      } else if (location.protocol !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+        hint.textContent = "ℹ️ Android/iOS Home Screen install requires HTTPS (with fullchain.pem).";
+        hint.hidden = false;
+      } else {
+        hint.hidden = true;
+      }
+    };
+
+    // Pick up any early beforeinstallprompt captured in <head> before app.js loaded!
+    if (window.__onlyusInstallPrompt) {
+      installPrompt = window.__onlyusInstallPrompt;
+      syncInstallUI();
+    }
+
+    window.addEventListener("onlyus-install-ready", () => {
+      installPrompt = window.__onlyusInstallPrompt || installPrompt;
+      syncInstallUI();
+    });
     window.addEventListener("beforeinstallprompt", (e) => {
       e.preventDefault();
       installPrompt = e;
-      $("install-now-btn").hidden = false;
+      window.__onlyusInstallPrompt = e;
+      syncInstallUI();
     });
     window.addEventListener("appinstalled", () => {
       installPrompt = null;
-      $("install-now-btn").hidden = true;
+      window.__onlyusInstallPrompt = null;
+      syncInstallUI();
       $("install-dialog").close();
+      showToast("OnlyUs installed on your Home Screen!");
     });
     document.querySelectorAll(".install-open").forEach((b) => {
       b.addEventListener("click", () => {
-        $("install-now-btn").hidden = !installPrompt;
+        syncInstallUI();
         const urlInput = $("install-url-input");
         if (urlInput) urlInput.value = window.location.origin + "/";
         const shareBtn = $("btn-install-share");
@@ -357,11 +399,15 @@
       } catch {}
     });
     $("install-now-btn").addEventListener("click", async () => {
-      if (!installPrompt) return;
-      installPrompt.prompt();
-      await installPrompt.userChoice.catch(() => null);
-      installPrompt = null;
-      $("install-now-btn").hidden = true;
+      const promptEv = installPrompt || window.__onlyusInstallPrompt;
+      if (!promptEv) return;
+      promptEv.prompt();
+      const choice = await promptEv.userChoice.catch(() => null);
+      if (choice?.outcome === "accepted") {
+        installPrompt = null;
+        window.__onlyusInstallPrompt = null;
+        syncInstallUI();
+      }
       $("install-dialog").close();
     });
   }

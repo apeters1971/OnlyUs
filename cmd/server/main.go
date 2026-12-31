@@ -114,6 +114,12 @@ func main() {
 	log.Printf("OnlyUs controller listening on %s", addr)
 	if tls {
 		log.Printf("TLS certificate: %s", cert)
+		if filepath.Base(cert) == "cert.pem" {
+			fc := filepath.Join(filepath.Dir(cert), "fullchain.pem")
+			if _, err := os.Stat(fc); err == nil {
+				log.Printf("tip: found %s next to cert.pem — use TLS_CERT=%s so Android Chrome trusts the full TLS chain and enables 1-tap PWA Home Screen install!", fc, fc)
+			}
+		}
 	}
 	log.Printf("messenger UI:   %s://localhost%s/", scheme, addr)
 	log.Printf("controller UI:  %s://localhost%s/controller", scheme, addr)
