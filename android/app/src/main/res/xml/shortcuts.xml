@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="change_server"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_change_server">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="onlyus://settings"
+            android:targetPackage="com.onlyus.app"
+            android:targetClass="com.onlyus.app.MainActivity" />
+    </shortcut>
+</shortcuts>

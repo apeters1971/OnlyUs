@@ -1,0 +1,54 @@
+name: Build Native Apps (Android APK & macOS App)
+
+on:
+  workflow_dispatch:
+    inputs:
+      default_server_url:
+        description: "Optional default OnlyUs server URL baked into the apps (e.g. https://onlyus.example.com)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  android-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Build release APK
+        working-directory: android
+        run: |
+          PROP_ARG=""
+          if [ -n "${{ github.event.inputs.default_server_url }}" ]; then
+            PROP_ARG="-PONLYUS_DEFAULT_URL=${{ github.event.inputs.default_server_url }}"
+          fi
+          gradle assembleRelease $PROP_ARG
+          cp app/build/outputs/apk/release/app-release.apk ../onlyus.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onlyus-android-apk
+          path: onlyus.apk
+
+  macos-app:
+    name: Build macOS Desktop App
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build OnlyUs.app
+        run: |
+          chmod +x apple/build-mac.sh
+          ./apple/build-mac.sh "${{ github.event.inputs.default_server_url }}"
+          ditto -c -k --sequesterRsrc --keepParent dist/OnlyUs.app dist/OnlyUs-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onlyus-macos-app
+          path: dist/OnlyUs-macOS.zip

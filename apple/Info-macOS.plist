@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>OnlyUs</string>
+  <key>CFBundleExecutable</key>
+  <string>OnlyUs</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.onlyus.desktop</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>OnlyUs</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSCameraUsageDescription</key>
+  <string>OnlyUs uses the camera for encrypted video calls, live streams, and status photos.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>OnlyUs uses the microphone for encrypted audio/video calls and voice messages.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>OnlyUs uses your location only when you enable Location Sharing for the Friends Map.</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.onlyus.app</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>onlyus</string>
+      </array>
+    </dict>
+  </array>
+  <key>OnlyUsDefaultServerURL</key>
+  <string></string>
+</dict>
+</plist>

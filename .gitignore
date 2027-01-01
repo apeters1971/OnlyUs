@@ -1,5 +1,11 @@
 data/
 bin/
+dist/
 .env
 .DS_Store
 *.log
+android/.gradle/
+android/app/build/
+android/local.properties
+apple/build/
+apple/*.xcodeproj/xcuserdata/

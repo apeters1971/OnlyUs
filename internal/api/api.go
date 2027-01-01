@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -207,6 +208,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /apple-touch-icon-precomposed.png", s.serveClientFile("apple-touch-icon.png", "image/png"))
 		mux.HandleFunc("GET /manifest.webmanifest", s.serveClientFile("manifest.webmanifest", "application/manifest+json"))
 		mux.HandleFunc("GET /sw.js", s.serveClientFile("sw.js", "application/javascript; charset=utf-8"))
+		mux.HandleFunc("GET /download/onlyus.apk", s.handleDownloadAndroidAPK)
 		mux.HandleFunc("GET /", s.handleClientIndex)
 	}
 	if s.ControllerFS != nil {
@@ -232,6 +234,31 @@ func (s *Server) serveClientFile(name, contentType string) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-cache")
 		_, _ = w.Write(b)
 	}
+}
+
+func (s *Server) findAndroidAPK() string {
+	candidates := []string{
+		filepath.Join(s.Store.DataDir(), "onlyus.apk"),
+		filepath.Join("dist", "onlyus.apk"),
+	}
+	for _, p := range candidates {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Size() > 0 {
+			return p
+		}
+	}
+	return ""
+}
+
+func (s *Server) handleDownloadAndroidAPK(w http.ResponseWriter, r *http.Request) {
+	apkPath := s.findAndroidAPK()
+	if apkPath == "" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+	w.Header().Set("Content-Disposition", `attachment; filename="onlyus.apk"`)
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeFile(w, r, apkPath)
 }
 
 func (s *Server) handleClientIndex(w http.ResponseWriter, r *http.Request) {
@@ -264,6 +291,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"controllerAiEnabled": st.AIEnabled,
 		"controllerAiModel":   st.AIModel,
 		"braveApiConfigured":  strings.TrimSpace(s.BraveAPIKey) != "",
+		"androidApkAvailable": s.findAndroidAPK() != "",
 		"reactionEmojis":      store.AllowedReactionEmojis,
 	})
 }

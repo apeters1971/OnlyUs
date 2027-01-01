@@ -114,6 +114,13 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+func (s *Store) DataDir() string {
+	if s == nil {
+		return ""
+	}
+	return s.dataDir
+}
+
 func (s *Store) migrate() error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS users (

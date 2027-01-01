@@ -311,7 +311,9 @@
     }
 
     const isStandalone = () =>
-      window.matchMedia?.("(display-mode: standalone)")?.matches || window.navigator.standalone === true;
+      window.matchMedia?.("(display-mode: standalone)")?.matches ||
+      window.navigator.standalone === true ||
+      /OnlyUsNative\//i.test(navigator.userAgent || "");
 
     const syncInstallUI = () => {
       if (!installPrompt && window.__onlyusInstallPrompt) {
@@ -319,8 +321,10 @@
       }
       const standalone = isStandalone();
       const btn = $("install-now-btn");
+      const apkBtn = $("btn-install-apk");
       const hint = $("install-status-hint");
       if (btn) btn.hidden = !installPrompt || standalone;
+      if (apkBtn) apkBtn.hidden = !config?.androidApkAvailable || standalone;
       document.querySelectorAll(".install-open").forEach((b) => {
         b.hidden = standalone;
         b.classList.toggle("install-ready", !!installPrompt && !standalone);
