@@ -942,25 +942,23 @@ button, input, textarea, select {
 
 .side-tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 0 12px 10px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  gap: 5px;
+  padding: 0 12px 9px;
 }
-.side-tabs::-webkit-scrollbar { display: none; }
 .side-tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 6px 11px;
+  padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--bg-input);
   color: var(--muted);
   font-weight: 600;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;

@@ -2547,7 +2547,8 @@
 
   document.querySelectorAll(".side-tab[data-side-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      sideTab = btn.dataset.sideTab || "all";
+      const clicked = btn.dataset.sideTab || "all";
+      sideTab = (clicked !== "all" && sideTab === clicked) ? "all" : clicked;
       document.querySelectorAll(".side-tab[data-side-tab]").forEach((b) => {
         const on = b.dataset.sideTab === sideTab;
         b.classList.toggle("active", on);
