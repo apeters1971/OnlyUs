@@ -123,6 +123,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/conversations/{id}/messages/{msgId}", s.handleEditMessage)
 	mux.HandleFunc("DELETE /api/conversations/{id}/messages/{msgId}", s.handleDeleteMessage)
 	mux.HandleFunc("POST /api/conversations/{id}/messages/{msgId}/react", s.handleReactMessage)
+	mux.HandleFunc("POST /api/conversations/{id}/messages/{msgId}/poll-vote", s.handleVotePoll)
+	mux.HandleFunc("POST /api/conversations/{id}/messages/{msgId}/poll-close", s.handleClosePoll)
 	mux.HandleFunc("POST /api/conversations/{id}/messages/{msgId}/receipt", s.handleMessageReceipt)
 	mux.HandleFunc("POST /api/conversations/{id}/messages/{msgId}/view", s.handleViewAttachment)
 	mux.HandleFunc("POST /api/conversations/{id}/read", s.handleMarkRead)
@@ -756,6 +758,64 @@ func (s *Server) handleReactMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Push viewer-specific Mine flags to each member
+	members, _ := s.Store.ConversationMemberIDs(convID)
+	for _, mid := range members {
+		if mid == u.ID {
+			continue
+		}
+		if view, err := s.Store.GetMessage(msg.ID, mid); err == nil {
+			s.Hub.SendToUser(mid, hub.Envelope{Type: "messageUpdated", Data: view})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": msg})
+}
+
+func (s *Server) handleVotePoll(w http.ResponseWriter, r *http.Request) {
+	u, err := s.userFromRequest(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	convID := r.PathValue("id")
+	msgID := r.PathValue("msgId")
+	var in struct {
+		OptionIdx     int  `json:"optionIdx"`
+		AllowMultiple bool `json:"allowMultiple"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	msg, err := s.Store.VotePoll(convID, msgID, u.ID, in.OptionIdx, in.AllowMultiple)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	members, _ := s.Store.ConversationMemberIDs(convID)
+	for _, mid := range members {
+		if mid == u.ID {
+			continue
+		}
+		if view, err := s.Store.GetMessage(msg.ID, mid); err == nil {
+			s.Hub.SendToUser(mid, hub.Envelope{Type: "messageUpdated", Data: view})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": msg})
+}
+
+func (s *Server) handleClosePoll(w http.ResponseWriter, r *http.Request) {
+	u, err := s.userFromRequest(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	convID := r.PathValue("id")
+	msgID := r.PathValue("msgId")
+	msg, err := s.Store.ClosePoll(convID, msgID, u.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	members, _ := s.Store.ConversationMemberIDs(convID)
 	for _, mid := range members {
 		if mid == u.ID {

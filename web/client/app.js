@@ -1682,10 +1682,75 @@
       }
     } else if (action === "react") {
       toggleLocalReaction(target, upd.emoji, false);
+    } else if (action === "pollVote") {
+      if (!target.pollClosed) {
+        const voterName = upd.nickname || (conv ? lookupPerson(conv, peerId).nickname : "Member");
+        applyLocalPollVote(target, peerId, voterName, Number(upd.optionIdx), !!upd.allowMultiple);
+      }
+    } else if (action === "pollClose") {
+      const canClose = peerId === target.senderId || (conv && isGroupAdmin(conv, peerId));
+      if (canClose) {
+        target.pollClosed = true;
+      }
     }
     await DB.saveP2PMessage(stripTransient(target)).catch(() => {});
     if (activeConvId === conversationId) renderMessages(false);
     renderSidebar();
+  }
+
+  function isGroupAdmin(conv, userId) {
+    if (!conv || !userId) return false;
+    const member = (conv.members || []).find((m) => m.id === userId);
+    return member?.role === "admin";
+  }
+
+  function applyLocalPollVote(msg, userId, nickname, optionIdx, allowMultiple) {
+    if (!Number.isInteger(optionIdx) || optionIdx < 0 || optionIdx >= 12) return;
+    if (!Array.isArray(msg.pollVotes)) msg.pollVotes = [];
+
+    // Rebuild option -> Map(userId -> nickname)
+    const byOpt = new Map();
+    for (const s of msg.pollVotes) {
+      const m = new Map();
+      for (const v of (s.voters || [])) {
+        if (v?.userId) m.set(v.userId, v.nickname || "Member");
+      }
+      if (m.size > 0) byOpt.set(s.optionIdx, m);
+    }
+
+    const cur = byOpt.get(optionIdx);
+    const already = !!(cur && cur.has(userId));
+    if (already) {
+      cur.delete(userId);
+      if (cur.size === 0) byOpt.delete(optionIdx);
+    } else {
+      if (!allowMultiple) {
+        for (const [k, m] of byOpt.entries()) {
+          m.delete(userId);
+          if (m.size === 0) byOpt.delete(k);
+        }
+      }
+      let next = byOpt.get(optionIdx);
+      if (!next) {
+        next = new Map();
+        byOpt.set(optionIdx, next);
+      }
+      next.set(userId, nickname || "Member");
+    }
+
+    const out = [];
+    const keys = Array.from(byOpt.keys()).sort((a, b) => a - b);
+    for (const idx of keys) {
+      const m = byOpt.get(idx);
+      const voters = Array.from(m.entries()).map(([id, nick]) => ({ userId: id, nickname: nick }));
+      out.push({
+        optionIdx: idx,
+        count: voters.length,
+        mine: !!(me && m.has(me.id)),
+        voters,
+      });
+    }
+    msg.pollVotes = out;
   }
 
   function toggleLocalReaction(msg, emoji, mine) {
@@ -1795,6 +1860,7 @@
     if (p.kind === "image") return "🖼️ " + (p.caption || I18N.t("photo"));
     if (p.kind === "video") return "🎬 " + (p.caption || I18N.t("video"));
     if (p.kind === "file") return "📎 " + (p.fileName || I18N.t("file"));
+    if (p.kind === "poll") return "📊 " + (p.poll?.question || p.text || "Poll");
     return p.text || "";
   }
 
@@ -2970,6 +3036,7 @@
     $("peer-group-tag").hidden = !grp;
     $("peer-p2ponly-tag").hidden = !conv.p2pOnly;
     $("btn-group-info").hidden = !grp;
+    if ($("btn-poll")) $("btn-poll").hidden = !grp;
     $("btn-call-audio").hidden = false;
     $("btn-call-video").hidden = false;
     $("btn-call-audio").title = grp
@@ -3605,6 +3672,8 @@
         } else if (p.kind === "file" && m.mediaId) {
           bubble.appendChild(buildFileCard(m, p, conv));
           appendMediaPolicyBadges(bubble, pol);
+        } else if (p.kind === "poll" && p.poll) {
+          bubble.appendChild(buildPollCard(m, p, conv));
         } else {
           const txt = document.createElement("div");
           txt.className = "msg-text";
@@ -4496,6 +4565,288 @@
     } catch (err) {
       showToast(err.message);
     }
+  }
+
+  // --- Group Polls (Render, Vote, Close & Create Modal) ---
+  function buildPollCard(m, p, conv) {
+    const poll = p.poll || {};
+    const options = Array.isArray(poll.options) ? poll.options : [];
+    const allowMultiple = !!poll.allowMultiple;
+    const anonymous = !!poll.anonymous;
+    const closed = !!m.pollClosed;
+
+    const voteMap = new Map();
+    let totalVotes = 0;
+    const uniqueVoters = new Set();
+    let maxVotes = 0;
+    for (const s of (m.pollVotes || [])) {
+      const cnt = Number(s.count || 0);
+      voteMap.set(s.optionIdx, s);
+      totalVotes += cnt;
+      if (cnt > maxVotes) maxVotes = cnt;
+      for (const v of (s.voters || [])) {
+        if (v?.userId) uniqueVoters.add(v.userId);
+      }
+    }
+
+    const card = document.createElement("div");
+    card.className = "msg-poll-card";
+
+    // Header badges
+    const head = document.createElement("div");
+    head.className = "poll-head";
+    head.innerHTML = `
+      <span class="poll-kicker">📊 Poll</span>
+      <span class="poll-badge">${allowMultiple ? "Multiple choice" : "Single choice"}</span>
+      ${anonymous ? `<span class="poll-badge">Anonymous</span>` : ""}
+      ${closed ? `<span class="poll-badge closed">Closed</span>` : ""}
+    `;
+    card.appendChild(head);
+
+    // Question
+    const qEl = document.createElement("div");
+    qEl.className = "poll-question";
+    qEl.innerHTML = formatRichText(poll.question || "Poll");
+    card.appendChild(qEl);
+
+    // Options list
+    const listEl = document.createElement("div");
+    listEl.className = "poll-options";
+    options.forEach((rawOpt, idx) => {
+      const label = typeof rawOpt === "string" ? rawOpt : String(rawOpt?.text || "");
+      const summary = voteMap.get(idx);
+      const count = summary ? Number(summary.count || 0) : 0;
+      const mine = !!(summary && summary.mine);
+      const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+      const isWinner = closed && maxVotes > 0 && count === maxVotes;
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "poll-opt-btn" + (mine ? " is-voted" : "") + (isWinner ? " is-winner" : "");
+      btn.disabled = closed;
+
+      const fill = document.createElement("span");
+      fill.className = "poll-opt-fill";
+      fill.style.width = `${pct}%`;
+      btn.appendChild(fill);
+
+      const row = document.createElement("div");
+      row.className = "poll-opt-row";
+      row.innerHTML = `
+        <span class="poll-opt-check ${allowMultiple ? "is-multi" : ""}">${mine ? "✓" : ""}</span>
+        <span class="poll-opt-label">${escapeHtml(label)}</span>
+        <span class="poll-opt-stats">${count > 0 ? `${count} · ${pct}%` : "0"}</span>
+      `;
+      btn.appendChild(row);
+
+      if (!anonymous && summary?.voters?.length) {
+        const votersEl = document.createElement("div");
+        votersEl.className = "poll-opt-voters";
+        const maxShow = 6;
+        summary.voters.slice(0, maxShow).forEach((v) => {
+          const chip = document.createElement("span");
+          chip.className = "poll-voter-chip";
+          chip.textContent = v.userId === me?.id ? "You" : (v.nickname || "Member");
+          votersEl.appendChild(chip);
+        });
+        if (summary.voters.length > maxShow) {
+          const more = document.createElement("span");
+          more.className = "poll-voter-chip";
+          more.textContent = `+${summary.voters.length - maxShow}`;
+          votersEl.appendChild(more);
+        }
+        btn.appendChild(votersEl);
+      }
+
+      if (!closed) {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          voteOnPoll(m, idx, allowMultiple);
+        });
+      }
+      listEl.appendChild(btn);
+    });
+    card.appendChild(listEl);
+
+    // Footer (vote count + Close Poll button for creator / group admin)
+    const foot = document.createElement("div");
+    foot.className = "poll-footer";
+    const summarySpan = document.createElement("span");
+    if (totalVotes === 0) {
+      summarySpan.textContent = closed ? "No votes cast" : "Tap an option to vote";
+    } else if (allowMultiple && uniqueVoters.size > 0) {
+      summarySpan.textContent = `${totalVotes} vote${totalVotes === 1 ? "" : "s"} · ${uniqueVoters.size} voter${uniqueVoters.size === 1 ? "" : "s"}`;
+    } else {
+      summarySpan.textContent = `${totalVotes} vote${totalVotes === 1 ? "" : "s"}`;
+    }
+    foot.appendChild(summarySpan);
+
+    const canClose = !closed && me && (m.senderId === me.id || isGroupAdmin(conv, me.id));
+    if (canClose) {
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "poll-close-btn";
+      closeBtn.textContent = "Close Poll";
+      closeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closePollMessage(m);
+      });
+      foot.appendChild(closeBtn);
+    }
+
+    card.appendChild(foot);
+    return card;
+  }
+
+  async function voteOnPoll(msg, optionIdx, allowMultiple) {
+    const conv = activeConv();
+    if (!conv || !me || msg.pollClosed) return;
+    try {
+      if (msg.transport === "p2p" || conv.p2pOnly) {
+        applyLocalPollVote(msg, me.id, me.nickname, optionIdx, allowMultiple);
+        await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
+        for (const r of convRecipients(conv)) {
+          P2P.sendPacket(r.id, {
+            type: "msgUpdate",
+            data: {
+              conversationId: conv.id,
+              messageId: msg.id,
+              action: "pollVote",
+              optionIdx,
+              allowMultiple: !!allowMultiple,
+              nickname: me.nickname,
+            },
+          });
+        }
+        renderMessages(false);
+      } else {
+        const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/messages/${encodeURIComponent(msg.id)}/poll-vote`, {
+          method: "POST",
+          body: JSON.stringify({ optionIdx, allowMultiple: !!allowMultiple }),
+        });
+        res.message.payload = msg.payload;
+        res.message.transport = msg.transport || res.message.transport;
+        if (!res.message.receipts?.length && msg.receipts?.length) res.message.receipts = msg.receipts;
+        const list = messagesByConv.get(conv.id) || [];
+        const i = list.findIndex((x) => x.id === msg.id);
+        if (i >= 0) list[i] = res.message;
+        renderMessages(false);
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function closePollMessage(msg) {
+    const conv = activeConv();
+    if (!conv || !me || msg.pollClosed) return;
+    try {
+      if (msg.transport === "p2p" || conv.p2pOnly) {
+        msg.pollClosed = true;
+        await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
+        for (const r of convRecipients(conv)) {
+          P2P.sendPacket(r.id, {
+            type: "msgUpdate",
+            data: {
+              conversationId: conv.id,
+              messageId: msg.id,
+              action: "pollClose",
+            },
+          });
+        }
+        renderMessages(false);
+      } else {
+        const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/messages/${encodeURIComponent(msg.id)}/poll-close`, {
+          method: "POST",
+        });
+        res.message.payload = msg.payload;
+        res.message.transport = msg.transport || res.message.transport;
+        if (!res.message.receipts?.length && msg.receipts?.length) res.message.receipts = msg.receipts;
+        const list = messagesByConv.get(conv.id) || [];
+        const i = list.findIndex((x) => x.id === msg.id);
+        if (i >= 0) list[i] = res.message;
+        renderMessages(false);
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  let pollDraftOptions = ["", ""];
+
+  function renderPollOptionInputs(focusIdx = -1) {
+    const container = $("poll-options-list");
+    if (!container) return;
+    container.innerHTML = "";
+    pollDraftOptions.forEach((val, idx) => {
+      const row = document.createElement("div");
+      row.className = "poll-opt-edit-row";
+
+      const badge = document.createElement("span");
+      badge.className = "poll-opt-edit-idx";
+      badge.textContent = String(idx + 1);
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = 100;
+      input.placeholder = `Option ${idx + 1}`;
+      input.value = val;
+      input.autocomplete = "off";
+      input.addEventListener("input", () => {
+        pollDraftOptions[idx] = input.value;
+      });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const next = container.querySelectorAll("input")[idx + 1];
+          if (next) {
+            next.focus();
+          } else if (pollDraftOptions.length < 10 && input.value.trim()) {
+            pollDraftOptions.push("");
+            renderPollOptionInputs(pollDraftOptions.length - 1);
+          }
+        }
+      });
+
+      row.appendChild(badge);
+      row.appendChild(input);
+
+      if (pollDraftOptions.length > 2) {
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "icon-btn xs";
+        rm.title = "Remove option";
+        rm.textContent = "✕";
+        rm.addEventListener("click", () => {
+          pollDraftOptions.splice(idx, 1);
+          renderPollOptionInputs();
+        });
+        row.appendChild(rm);
+      }
+      container.appendChild(row);
+    });
+    const addBtn = $("btn-poll-add-opt");
+    if (addBtn) addBtn.disabled = pollDraftOptions.length >= 10;
+    if (focusIdx >= 0) {
+      const target = container.querySelectorAll("input")[focusIdx];
+      if (target) target.focus();
+    }
+  }
+
+  function openCreatePollModal() {
+    const conv = activeConv();
+    if (!conv || !isGroupConv(conv)) {
+      showToast("Polls are available in group chats.");
+      return;
+    }
+    $("poll-question-input").value = "";
+    $("poll-multi").checked = false;
+    $("poll-anon").checked = false;
+    $("poll-form-err").hidden = true;
+    pollDraftOptions = ["", ""];
+    renderPollOptionInputs();
+    $("poll-dialog").showModal();
+    $("poll-question-input").focus();
   }
 
   // --- Reply / Edit Context Bar ---
@@ -5545,6 +5896,54 @@
 
   // --- In-App Camera (Take Photo or Record Video) ---
   $("btn-camera").addEventListener("click", () => openCameraModal());
+  if ($("btn-poll")) {
+    $("btn-poll").addEventListener("click", () => openCreatePollModal());
+  }
+  if ($("btn-poll-add-opt")) {
+    $("btn-poll-add-opt").addEventListener("click", () => {
+      if (pollDraftOptions.length >= 10) return;
+      pollDraftOptions.push("");
+      renderPollOptionInputs(pollDraftOptions.length - 1);
+    });
+  }
+  if ($("poll-form")) {
+    $("poll-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = $("poll-form-err");
+      errEl.hidden = true;
+      const conv = activeConv();
+      if (!conv || !isGroupConv(conv)) {
+        errEl.textContent = "Polls can only be sent in group chats.";
+        errEl.hidden = false;
+        return;
+      }
+      const question = $("poll-question-input").value.trim();
+      const cleanOpts = pollDraftOptions.map((s) => s.trim()).filter(Boolean);
+      if (!question) {
+        errEl.textContent = "Please enter a poll question.";
+        errEl.hidden = false;
+        $("poll-question-input").focus();
+        return;
+      }
+      if (cleanOpts.length < 2) {
+        errEl.textContent = "Please enter at least 2 poll options.";
+        errEl.hidden = false;
+        return;
+      }
+      const payload = {
+        kind: "poll",
+        text: "📊 " + question,
+        poll: {
+          question,
+          options: cleanOpts.map((text, idx) => ({ id: idx, text })),
+          allowMultiple: $("poll-multi").checked,
+          anonymous: $("poll-anon").checked,
+        },
+      };
+      $("poll-dialog").close();
+      await sendEncryptedPayload(payload);
+    });
+  }
   $("cam-close").addEventListener("click", closeCameraModal);
   $("camera-dialog").addEventListener("close", cleanupCamera);
 
@@ -7613,6 +8012,10 @@ code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;font-si
       else if (p.kind === "image") text = p.caption ? `[Photo]: ${p.caption}` : "[Photo]";
       else if (p.kind === "video") text = p.caption ? `[Video]: ${p.caption}` : "[Video]";
       else if (p.kind === "file") text = `[File: ${p.fileName || "attachment"}]` + (p.caption ? ` ${p.caption}` : "");
+      else if (p.kind === "poll" && p.poll) {
+        const opts = (p.poll.options || []).map((o) => (typeof o === "string" ? o : o.text)).filter(Boolean);
+        text = `[Poll]: ${p.poll.question || ""}` + (opts.length ? ` (Options: ${opts.join(", ")})` : "");
+      }
       else text = p.text || "";
       return { sender, text };
     }).filter((t) => t.text);

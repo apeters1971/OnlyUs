@@ -58,10 +58,12 @@ type Message struct {
 	ReplyTo        string           `json:"replyTo,omitempty"`
 	EditedAt       *time.Time       `json:"editedAt,omitempty"`
 	Deleted        bool             `json:"deleted,omitempty"`
-	Transport      string           `json:"transport"` // "relay" from server, "p2p" when sent direct
-	CreatedAt      time.Time        `json:"createdAt"`
-	Reactions      []Reaction       `json:"reactions"`
-	Receipts       []MessageReceipt `json:"receipts,omitempty"`
+	Transport      string            `json:"transport"` // "relay" from server, "p2p" when sent direct
+	CreatedAt      time.Time         `json:"createdAt"`
+	Reactions      []Reaction        `json:"reactions"`
+	Receipts       []MessageReceipt  `json:"receipts,omitempty"`
+	PollVotes      []PollVoteSummary `json:"pollVotes,omitempty"`
+	PollClosed     bool              `json:"pollClosed,omitempty"`
 }
 
 type AddMessageInput struct {
@@ -129,9 +131,16 @@ func (s *Store) AddMessage(in AddMessageInput) (Message, error) {
 	}
 	kind := strings.TrimSpace(in.Kind)
 	switch kind {
-	case "text", "voice", "image", "video", "file", "system":
+	case "text", "voice", "image", "video", "file", "poll", "system":
 	default:
 		kind = "text"
+	}
+	if kind == "poll" {
+		var convKind string
+		_ = s.db.QueryRow(`SELECT kind FROM conversations WHERE id=?`, in.ConversationID).Scan(&convKind)
+		if convKind != "group" {
+			return Message{}, fmt.Errorf("polls are only supported in group chats")
+		}
 	}
 	id := strings.TrimSpace(in.ID)
 	if id == "" {
@@ -465,6 +474,10 @@ WHERE m.id=?`, msgID)
 	if err != nil {
 		return Message{}, err
 	}
+	list, err = s.attachPolls(list, viewerID)
+	if err != nil {
+		return Message{}, err
+	}
 	return list[0], nil
 }
 
@@ -509,7 +522,11 @@ LIMIT ?`, convID, limit)
 	if err != nil {
 		return nil, err
 	}
-	return s.attachReceipts(out)
+	out, err = s.attachReceipts(out)
+	if err != nil {
+		return nil, err
+	}
+	return s.attachPolls(out, viewerID)
 }
 
 func (s *Store) lastMessage(convID, viewerID string) (Message, error) {

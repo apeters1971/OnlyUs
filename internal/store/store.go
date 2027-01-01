@@ -350,6 +350,19 @@ func (s *Store) migrate() error {
 			has_fix INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL DEFAULT ''
 		)`,
+		`CREATE TABLE IF NOT EXISTS poll_votes (
+			message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			option_idx INTEGER NOT NULL,
+			created_at TEXT NOT NULL,
+			PRIMARY KEY(message_id, user_id, option_idx)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_poll_votes_msg ON poll_votes(message_id)`,
+		`CREATE TABLE IF NOT EXISTS poll_closures (
+			message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+			closed_by TEXT NOT NULL,
+			closed_at TEXT NOT NULL
+		)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
