@@ -7588,6 +7588,199 @@ dialog.modal.modal-wide {
   color: var(--muted);
 }
 
+/* ===========================
+   TIMEBOMB MESSAGES & EXPLOSION
+   =========================== */
+.send-fab.bomb-fab {
+  background: linear-gradient(135deg, #f97316, #ef4444);
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(239, 68, 68, 0.32);
+  animation: bombFabPop 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.send-fab.bomb-fab:hover {
+  filter: brightness(1.08);
+  transform: scale(1.05);
+}
+.send-fab.bomb-fab:active {
+  transform: scale(0.95);
+}
+@keyframes bombFabPop {
+  from { opacity: 0; transform: scale(0.65); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.msg-bubble.is-timebomb {
+  position: relative;
+  border: 1px solid rgba(249, 115, 22, 0.45);
+}
+.msg-bubble.is-timebomb.is-armed {
+  border-color: rgba(239, 68, 68, 0.75);
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.22), 0 0 16px rgba(239, 68, 68, 0.18);
+}
+.msg-bubble.is-timebomb.is-critical {
+  animation: bombCriticalShake 0.28s infinite linear;
+}
+@keyframes bombCriticalShake {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  20% { transform: translate(-1.8px, 1px) rotate(-0.6deg); }
+  40% { transform: translate(1.8px, -1px) rotate(0.6deg); }
+  60% { transform: translate(-1.4px, -0.8px) rotate(-0.4deg); }
+  80% { transform: translate(1.4px, 0.8px) rotate(0.4deg); }
+}
+
+.timebomb-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: rgba(249, 115, 22, 0.12);
+  border: 1px solid rgba(249, 115, 22, 0.26);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #fb923c;
+}
+.timebomb-bar.is-armed {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.38);
+  color: #fca5a5;
+}
+.msg-row.out .timebomb-bar {
+  background: rgba(0, 0, 0, 0.22);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #ffedd5;
+}
+.msg-row.out .timebomb-bar.is-armed {
+  background: rgba(220, 38, 38, 0.38);
+  border-color: rgba(254, 202, 202, 0.45);
+  color: #fff;
+}
+.timebomb-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.timebomb-fuse-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+}
+.timebomb-fuse-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #facc15, #f97316, #ef4444);
+  transition: width 0.2s linear;
+}
+
+.msg-row.is-exploding {
+  position: relative;
+  overflow: visible !important;
+  z-index: 20;
+}
+.msg-row.is-exploding .msg-bubble {
+  animation: bombBubbleShatter 0.78s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  pointer-events: none;
+}
+@keyframes bombBubbleShatter {
+  0% {
+    transform: scale(1);
+    filter: brightness(1);
+    opacity: 1;
+  }
+  18% {
+    transform: scale(1.14) rotate(-1.5deg);
+    filter: brightness(2.4) saturate(1.8);
+    box-shadow: 0 0 36px rgba(251, 146, 60, 0.95), 0 0 60px rgba(239, 68, 68, 0.8);
+    opacity: 1;
+  }
+  55% {
+    transform: scale(1.26) rotate(2deg);
+    filter: brightness(1.8) blur(3px);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(0.28) rotate(-4deg);
+    filter: blur(10px);
+    opacity: 0;
+  }
+}
+
+.explosion-burst {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  overflow: visible;
+  z-index: 30;
+}
+.exp-flash {
+  position: absolute;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff 0%, #fde047 35%, #f97316 68%, rgba(239, 68, 68, 0) 100%);
+  animation: expFlashAnim 0.65s cubic-bezier(0.12, 0.85, 0.25, 1) forwards;
+}
+@keyframes expFlashAnim {
+  0% { transform: scale(0.2); opacity: 1; }
+  30% { transform: scale(2.8); opacity: 0.95; }
+  100% { transform: scale(4.2); opacity: 0; }
+}
+.exp-ring {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 3px solid #fb923c;
+  box-shadow: 0 0 18px rgba(249, 115, 22, 0.85);
+  animation: expRingAnim 0.72s cubic-bezier(0.15, 0.85, 0.3, 1) forwards;
+}
+@keyframes expRingAnim {
+  0% { transform: scale(0.3); opacity: 1; border-width: 5px; }
+  100% { transform: scale(4.6); opacity: 0; border-width: 1px; }
+}
+.exp-boom {
+  position: absolute;
+  font-size: 2.2rem;
+  line-height: 1;
+  animation: expBoomPop 0.75s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes expBoomPop {
+  0% { transform: scale(0.25) rotate(-14deg); opacity: 0; }
+  22% { transform: scale(1.45) rotate(8deg); opacity: 1; }
+  65% { transform: scale(1.2) rotate(-4deg); opacity: 0.9; }
+  100% { transform: scale(1.75) translateY(-10px); opacity: 0; }
+}
+.exp-spark {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--col, #f97316);
+  box-shadow: 0 0 8px var(--col, #f97316);
+  animation: expSparkFly 0.76s cubic-bezier(0.12, 0.88, 0.28, 1) forwards;
+}
+@keyframes expSparkFly {
+  0% {
+    transform: translate(0, 0) scale(1.1) rotate(0deg);
+    opacity: 1;
+  }
+  70% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate(var(--dx, 60px), var(--dy, -40px)) scale(0.15) rotate(var(--rot, 160deg));
+    opacity: 0;
+  }
+}
+
+
 
 
 

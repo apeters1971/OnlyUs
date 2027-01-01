@@ -970,6 +970,7 @@
     applyTo(msg);
     if (conv?.lastMessage?.id === msgId && conv.lastMessage !== msg) applyTo(conv.lastMessage);
     if (activeConvId === convId) renderMessages(false);
+    scanAndTickTimebombs();
   }
 
   function enterApp() {
@@ -1038,10 +1039,10 @@
           msg.payload = await decryptEnvelope(msg, conv);
         }
         await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
-        // Immediately confirm direct P2P delivery to sender!
+        // Immediately confirm direct P2P delivery to sender (and share seenAt with group peers if viewing!)
         const nowIso = new Date().toISOString();
         const isViewing = activeConvId === msg.conversationId && document.visibilityState === "visible";
-        P2P.sendPacket(peerId, {
+        const receiptPkt = {
           type: "receipt",
           data: {
             conversationId: msg.conversationId,
@@ -1050,7 +1051,18 @@
             deliveredVia: "p2p",
             seenAt: isViewing ? nowIso : "",
           },
-        });
+        };
+        P2P.sendPacket(peerId, receiptPkt);
+        if (isViewing) {
+          const grpConv = conversations.find((c) => c.id === msg.conversationId);
+          if (grpConv && isGroupConv(grpConv)) {
+            for (const r of convRecipients(grpConv)) {
+              if (r.id !== peerId && !r.isDemo && P2P.isDirect(r.id)) {
+                P2P.sendPacket(r.id, receiptPkt);
+              }
+            }
+          }
+        }
         await ingestIncomingMessage(msg, true);
       },
       onMessageUpdate: async (peerId, upd) => {
@@ -1068,14 +1080,15 @@
         if (data?.conversationId) {
           const ts = data.readAt || new Date().toISOString();
           peerReadAt.set(data.conversationId, ts);
-          // Mark all our outgoing messages in this conversation as seen by peerId!
+          // Mark all messages from other senders in this conversation as seen by peerId!
           const list = messagesByConv.get(data.conversationId) || [];
           for (const m of list) {
-            if (m.senderId === me.id && new Date(m.createdAt) <= new Date(ts)) {
+            if (m.senderId !== peerId && new Date(m.createdAt) <= new Date(ts)) {
               applyReceiptUpdate(data.conversationId, m.id, { userId: peerId, seenAt: ts, deliveredVia: "p2p" });
             }
           }
           if (activeConvId === data.conversationId) renderMessages(false);
+          scanAndTickTimebombs();
         }
       },
       onReceipt: (peerId, data) => {
@@ -1455,6 +1468,7 @@
         if (data?.conversationId && data.userId !== me?.id) {
           peerReadAt.set(data.conversationId, data.readAt);
           if (activeConvId === data.conversationId) renderMessages(false);
+          scanAndTickTimebombs();
         }
         break;
       }
@@ -2377,6 +2391,7 @@
   // --- Sidebar Rendering ---
   function previewText(msg) {
     if (!msg) return "";
+    if (msg.timebombDetonated || msg.payload?.timebombDetonated || detonatedBombIds.has(msg.id)) return "💥 Message self-destructed";
     if (msg.deleted) return I18N.t("deletedMessage");
     if (msg.mediaGone) return "🚫 " + I18N.t("policyGoneTitle");
     const p = msg.payload;
@@ -2386,6 +2401,7 @@
     if (p.kind === "video") return "🎬 " + (p.caption || I18N.t("video"));
     if (p.kind === "file") return "📎 " + (p.fileName || I18N.t("file"));
     if (p.kind === "poll") return "📊 " + (p.poll?.question || p.text || "Poll");
+    if (Number(p.timebombSec || 0) > 0) return "💣 " + (p.text || "");
     return p.text || "";
   }
 
@@ -4190,11 +4206,17 @@
       }
 
       // Bubble
+      const isBombDetonated = !!(m.timebombDetonated || m.payload?.timebombDetonated || detonatedBombIds.has(m.id));
+      const tbState = (!m.deleted && !isBombDetonated) ? computeTimebombState(m, conv) : null;
       const bubble = document.createElement("div");
-      bubble.className = "msg-bubble" + (m.deleted ? " deleted" : "");
+      bubble.className = "msg-bubble"
+        + (m.deleted || isBombDetonated ? " deleted" : "")
+        + (tbState ? " is-timebomb" : "")
+        + (tbState?.armed ? " is-armed" : "")
+        + (tbState?.armed && tbState.remainingMs <= 3000 ? " is-critical" : "");
 
-      if (m.deleted) {
-        bubble.textContent = I18N.t("deletedMessage");
+      if (m.deleted || isBombDetonated) {
+        bubble.textContent = isBombDetonated ? "💥 Message self-destructed" : I18N.t("deletedMessage");
       } else {
         // Group incoming sender label
         if (grp && !mine) {
@@ -4372,6 +4394,29 @@
           }
         }
 
+        if (tbState) {
+          const tbBar = document.createElement("div");
+          tbBar.className = "timebomb-bar" + (tbState.armed ? " is-armed" : "");
+          tbBar.dataset.bombMsgId = m.id;
+          const pct = tbState.armed
+            ? Math.max(0, Math.min(100, (tbState.remainingMs / (tbState.durationSec * 1000)) * 100))
+            : 100;
+          const secLeft = Math.max(0, Math.ceil(tbState.remainingMs / 1000));
+          const statusTxt = tbState.armed
+            ? `💣 Exploding in ${secLeft}s`
+            : (tbState.totalCount > 1
+              ? `💣 Armed · ${tbState.seenCount}/${tbState.totalCount} viewed`
+              : `💣 Armed · waiting for view`);
+          tbBar.innerHTML = `
+            <div class="timebomb-bar-row">
+              <span class="timebomb-status">${escapeHtml(statusTxt)}</span>
+              <span class="timebomb-clock">${tbState.armed ? `${secLeft}s` : `${tbState.durationSec}s`}</span>
+            </div>
+            <div class="timebomb-fuse-track"><div class="timebomb-fuse-fill" style="width:${pct.toFixed(1)}%"></div></div>
+          `;
+          bubble.appendChild(tbBar);
+        }
+
         // Metadata footer
         const meta = document.createElement("div");
         meta.className = "msg-meta";
@@ -4451,7 +4496,239 @@
       sc.scrollTop = Math.min(prevScrollTop, newMaxScroll);
       saveChatScrollPos(activeConvId);
     }
+    scanAndTickTimebombs();
   }
+
+  // --- Timebomb Messages (10s self-destruct after viewed by ALL receiving members) ---
+  const DETONATED_BOMBS_KEY = "onlyus:detonatedBombs";
+  const detonatedBombIds = new Set();
+  const explodingBombIds = new Set();
+  let timebombTickTimer = null;
+  try {
+    const rawBombs = JSON.parse(localStorage.getItem(DETONATED_BOMBS_KEY) || "[]");
+    if (Array.isArray(rawBombs)) {
+      for (const id of rawBombs) {
+        if (typeof id === "string" && id) detonatedBombIds.add(id);
+      }
+    }
+  } catch {}
+
+  function recordDetonatedBomb(msgId) {
+    if (!msgId) return;
+    detonatedBombIds.add(msgId);
+    try {
+      const arr = Array.from(detonatedBombIds).slice(-300);
+      localStorage.setItem(DETONATED_BOMBS_KEY, JSON.stringify(arr));
+    } catch {}
+  }
+
+  function timebombRecipientsForMessage(msg, conv) {
+    if (!conv || !msg) return [];
+    if (isGroupConv(conv)) {
+      return (conv.members || []).filter((m) => m && m.id && m.id !== msg.senderId);
+    }
+    if (msg.senderId === me?.id) {
+      return conv.peer?.id ? [conv.peer] : [];
+    }
+    return me?.id ? [{ id: me.id, nickname: me.nickname }] : [];
+  }
+
+  function computeTimebombState(msg, conv) {
+    const sec = Number(msg?.payload?.timebombSec || 0);
+    if (!sec || sec <= 0 || !conv || msg.deleted || msg.timebombDetonated || detonatedBombIds.has(msg.id)) {
+      return null;
+    }
+    const recips = timebombRecipientsForMessage(msg, conv);
+    const totalCount = recips.length;
+    if (totalCount === 0) {
+      return { armed: false, totalCount: 0, seenCount: 0, remainingMs: sec * 1000, durationSec: sec };
+    }
+
+    const byUid = new Map();
+    for (const r of (msg.receipts || [])) {
+      if (r?.userId && r.seenAt) byUid.set(r.userId, r.seenAt);
+    }
+
+    // If this user is a recipient and is actively viewing this conversation right now, record local seenAt immediately
+    if (msg.senderId !== me?.id && me?.id && activeConvId === conv.id && document.visibilityState === "visible") {
+      if (!msg._mySeenAt) msg._mySeenAt = new Date().toISOString();
+      if (!byUid.has(me.id)) byUid.set(me.id, msg._mySeenAt);
+    }
+
+    // 1:1 DM fallback via peerReadAt cutoff
+    const readCutoff = !isGroupConv(conv) ? peerReadAt.get(conv.id) : "";
+    let seenCount = 0;
+    let maxSeenMs = 0;
+    for (const r of recips) {
+      let ts = byUid.get(r.id) || "";
+      if (!ts && !isGroupConv(conv) && msg.senderId === me?.id && readCutoff && new Date(msg.createdAt) <= new Date(readCutoff)) {
+        ts = readCutoff;
+      }
+      if (ts) {
+        seenCount++;
+        const ms = new Date(ts).getTime();
+        if (Number.isFinite(ms) && ms > maxSeenMs) maxSeenMs = ms;
+      }
+    }
+
+    const durationMs = sec * 1000;
+    if (seenCount < totalCount) {
+      return { armed: false, totalCount, seenCount, remainingMs: durationMs, durationSec: sec };
+    }
+
+    // All receiving members have viewed this message!
+    const nowMs = Date.now();
+    if (!msg._bombLocalStartMs) {
+      // If history shows it was already seen long ago (> duration + 15s grace for clock skew), detonate immediately.
+      if (maxSeenMs > 0 && nowMs - maxSeenMs > durationMs + 15000) {
+        msg._bombLocalStartMs = maxSeenMs;
+      } else {
+        msg._bombLocalStartMs = nowMs;
+      }
+    }
+    const elapsed = Math.max(0, nowMs - msg._bombLocalStartMs);
+    const remainingMs = Math.max(0, durationMs - elapsed);
+    return { armed: true, totalCount, seenCount, remainingMs, durationSec: sec };
+  }
+
+  function spawnExplosionOverlay(rowEl) {
+    if (!rowEl) return;
+    const bubble = rowEl.querySelector(".msg-bubble");
+    const host = rowEl;
+    host.classList.add("is-exploding");
+
+    const burst = document.createElement("div");
+    burst.className = "explosion-burst";
+    if (bubble) {
+      const br = bubble.getBoundingClientRect();
+      const hr = host.getBoundingClientRect();
+      burst.style.left = `${br.left - hr.left}px`;
+      burst.style.top = `${br.top - hr.top}px`;
+      burst.style.width = `${br.width}px`;
+      burst.style.height = `${br.height}px`;
+      burst.style.right = "auto";
+      burst.style.bottom = "auto";
+    }
+
+    burst.innerHTML = `<span class="exp-ring"></span><span class="exp-flash"></span><span class="exp-boom">💥</span>`;
+    const palette = ["#fde047", "#facc15", "#fb923c", "#f97316", "#ef4444", "#ffffff"];
+    const sparkCount = 14;
+    for (let i = 0; i < sparkCount; i++) {
+      const angle = (Math.PI * 2 * i) / sparkCount + (Math.random() - 0.5) * 0.28;
+      const dist = 48 + Math.random() * 58;
+      const sp = document.createElement("span");
+      sp.className = "exp-spark";
+      sp.style.setProperty("--dx", `${Math.round(Math.cos(angle) * dist)}px`);
+      sp.style.setProperty("--dy", `${Math.round(Math.sin(angle) * dist)}px`);
+      sp.style.setProperty("--rot", `${Math.round((Math.random() - 0.5) * 320)}deg`);
+      sp.style.setProperty("--col", palette[i % palette.length]);
+      const sz = 5 + Math.round(Math.random() * 5);
+      sp.style.width = `${sz}px`;
+      sp.style.height = `${sz}px`;
+      burst.appendChild(sp);
+    }
+    host.appendChild(burst);
+  }
+
+  async function detonateTimebombMessage(convId, msg) {
+    if (!msg || explodingBombIds.has(msg.id) || detonatedBombIds.has(msg.id)) return;
+    explodingBombIds.add(msg.id);
+    const conv = conversations.find((c) => c.id === convId);
+
+    const rowEl = activeConvId === convId
+      ? $("messages-list")?.querySelector(`.msg-row[data-msg-id="${CSS.escape(msg.id)}"]`)
+      : null;
+
+    if (rowEl) {
+      spawnExplosionOverlay(rowEl);
+      try { navigator.vibrate?.([25, 30, 50]); } catch {}
+    }
+
+    const finalize = async () => {
+      recordDetonatedBomb(msg.id);
+      msg.deleted = true;
+      msg.timebombDetonated = true;
+      msg.iv = "";
+      msg.ciphertext = "";
+      msg.mediaId = "";
+      msg.payload = { kind: "text", text: "", timebombDetonated: true };
+
+      if (conv?.lastMessage?.id === msg.id) {
+        conv.lastMessage = msg;
+      }
+
+      if (msg.transport === "p2p" || conv?.p2pOnly) {
+        await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
+      } else if (conv && msg.senderId === me?.id) {
+        // Sender permanently deletes relayed ciphertext from controller database too!
+        api(`/api/conversations/${encodeURIComponent(conv.id)}/messages/${encodeURIComponent(msg.id)}`, {
+          method: "DELETE",
+        }).catch(() => {});
+      }
+
+      explodingBombIds.delete(msg.id);
+      if (activeConvId === convId) renderMessages(false);
+      renderSidebar();
+    };
+
+    if (rowEl) {
+      setTimeout(() => { finalize(); }, 760);
+    } else {
+      await finalize();
+    }
+  }
+
+  function scanAndTickTimebombs() {
+    let anyArmed = false;
+    for (const [convId, list] of messagesByConv.entries()) {
+      const conv = conversations.find((c) => c.id === convId);
+      if (!conv || !Array.isArray(list)) continue;
+      for (const m of list) {
+        const st = computeTimebombState(m, conv);
+        if (!st || !st.armed) continue;
+        anyArmed = true;
+
+        if (st.remainingMs <= 0) {
+          detonateTimebombMessage(convId, m);
+          continue;
+        }
+
+        // Update live countdown badge & fuse width in-place without re-rendering scroll
+        if (activeConvId === convId) {
+          const bar = $("messages-list")?.querySelector(`.timebomb-bar[data-bomb-msg-id="${CSS.escape(m.id)}"]`);
+          if (bar) {
+            const secLeft = Math.max(0, Math.ceil(st.remainingMs / 1000));
+            const pct = Math.max(0, Math.min(100, (st.remainingMs / (st.durationSec * 1000)) * 100));
+            const stEl = bar.querySelector(".timebomb-status");
+            const clkEl = bar.querySelector(".timebomb-clock");
+            const fillEl = bar.querySelector(".timebomb-fuse-fill");
+            if (stEl) stEl.textContent = `💣 Exploding in ${secLeft}s`;
+            if (clkEl) clkEl.textContent = `${secLeft}s`;
+            if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
+            bar.classList.add("is-armed");
+            const bubble = bar.closest(".msg-bubble");
+            if (bubble) {
+              bubble.classList.add("is-armed");
+              bubble.classList.toggle("is-critical", st.remainingMs <= 3000);
+            }
+          }
+        }
+      }
+    }
+
+    if (anyArmed && !timebombTickTimer) {
+      timebombTickTimer = setInterval(scanAndTickTimebombs, 200);
+    } else if (!anyArmed && timebombTickTimer) {
+      clearInterval(timebombTickTimer);
+      timebombTickTimer = null;
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      scanAndTickTimebombs();
+    }
+  });
 
   function buildLinkPreviewCard(lp) {
     const card = document.createElement("div");
@@ -5066,7 +5343,7 @@
     await ingestIncomingMessage(saved, false);
   }
 
-  async function submitTextComposer() {
+  async function submitTextComposer(opts = {}) {
     const input = $("msg-input");
     const text = input.value.trim();
     if (!text || !activeConv()) return;
@@ -5118,6 +5395,7 @@
       text,
       replyTo: replyToMsg ? replyToMsg.id : "",
     };
+    if (opts.timebombSec > 0) payload.timebombSec = Number(opts.timebombSec);
     if (replyToStatus) payload.statusReply = replyToStatus;
     if (attachedPreview) payload.linkPreview = attachedPreview;
     clearComposerContext();
@@ -5582,6 +5860,7 @@
     setComposerCtxThumb(null);
     $("composer-context").hidden = true;
     clearDraftLinkPreview();
+    updateSendButtonMode();
   }
 
   // --- Link Preview Prefetching (YouTube & Websites, E2EE inside message payload) ---
@@ -5757,6 +6036,10 @@
     const btn = $("btn-voice-or-send");
     btn.classList.toggle("send-mode", hasText);
     btn.classList.toggle("mic-mode", !hasText);
+    const bombBtn = $("btn-send-bomb");
+    if (bombBtn) {
+      bombBtn.hidden = !hasText || !!editingMsg;
+    }
   }
 
   function getComposerCharCount() {
@@ -5907,6 +6190,12 @@
       submitTextComposer();
     } else {
       startVoiceRecording();
+    }
+  });
+
+  $("btn-send-bomb")?.addEventListener("click", () => {
+    if (msgInput.value.trim().length > 0 && !editingMsg) {
+      submitTextComposer({ timebombSec: 10 });
     }
   });
 
