@@ -1,4 +1,4 @@
-const CACHE = "onlyus-static-v27";
+const CACHE = "onlyus-static-v28";
 const ASSETS = [
   "/",
   "/favicon.ico",
@@ -33,7 +33,10 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(
+        // Only prune older OnlyUs static caches — NEVER delete WebLLM's cached AI model weights (`webllm/*`)!
+        keys.filter((k) => k.startsWith("onlyus-static-") && k !== CACHE).map((k) => caches.delete(k))
+      ))
       .then(() => self.clients.claim())
   );
 });

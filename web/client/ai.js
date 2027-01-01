@@ -19,6 +19,10 @@ window.MAPP_AI = (() => {
       label: "Qwen 2.5 1.5B Instruct (Recommended · ~950 MB · Fast EN/DE)",
     },
     {
+      id: "Qwen2.5-0.5B-Instruct-q4f16_1-MLC",
+      label: "Qwen 2.5 0.5B Instruct (Tiny · ~400 MB · Best for Phones)",
+    },
+    {
       id: "Llama-3.2-1B-Instruct-q4f16_1-MLC",
       label: "Llama 3.2 1B Instruct (Ultra-Light · ~750 MB · Phones)",
     },
@@ -28,17 +32,33 @@ window.MAPP_AI = (() => {
     },
     {
       id: "Ministral-3-3B-Instruct-2512-BF16-q4f16_1-MLC",
-      label: "Ministral 3 3B Instruct (~2.0 GB · High Quality)",
+      label: "Ministral 3 3B Instruct (~2.0 GB · Desktop / High RAM)",
     },
     {
       id: "Qwen2.5-3B-Instruct-q4f16_1-MLC",
-      label: "Qwen 2.5 3B Instruct (~1.9 GB · Best EN/DE)",
+      label: "Qwen 2.5 3B Instruct (~1.9 GB · Desktop · Best EN/DE)",
     },
     {
       id: "Llama-3.2-3B-Instruct-q4f16_1-MLC",
-      label: "Llama 3.2 3B Instruct (~1.9 GB · Rich Summaries)",
+      label: "Llama 3.2 3B Instruct (~1.9 GB · Desktop · Rich Summaries)",
     },
   ];
+
+  function isMobileDevice() {
+    if (typeof navigator === "undefined") return false;
+    const ua = navigator.userAgent || "";
+    return /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  }
+
+  function formatModelName(modelId) {
+    const raw = String(modelId || "").trim();
+    if (!raw) return "Local AI";
+    const found = BROWSER_MODELS.find((m) => m.id === raw || m.id.replace("-q4f16_1-MLC", "") === raw.replace(/-q4f(16|32)_1-MLC(-1k)?$/, ""));
+    if (found) {
+      return found.label.split("(")[0].trim();
+    }
+    return raw.replace(/-BF16/i, "").replace(/-q4f(16|32)_1-MLC(-1k)?$/i, "").replace(/-Instruct/i, "").trim();
+  }
 
   const PRESETS = {
     browser_webgpu: {
@@ -180,12 +200,44 @@ window.MAPP_AI = (() => {
     }
   }
 
-  function resolveModelIdForGPU(modelId, hasF16) {
-    const id = String(modelId || "").trim() || DEFAULT_BROWSER_MODEL;
+  function resolveModelIdForGPU(modelId, hasF16, webllm = null, preferLowVram = false) {
+    let id = String(modelId || "").trim() || DEFAULT_BROWSER_MODEL;
     if (!hasF16 && id.includes("-q4f16_1-MLC")) {
-      return id.replace("-q4f16_1-MLC", "-q4f32_1-MLC");
+      id = id.replace("-q4f16_1-MLC", "-q4f32_1-MLC");
+    }
+    const list = webllm?.prebuiltAppConfig?.model_list;
+    if (Array.isArray(list) && list.length) {
+      const has = (cand) => list.some((m) => m && m.model_id === cand);
+      if (preferLowVram && has(id + "-1k")) {
+        return id + "-1k";
+      }
+      if (has(id)) return id;
+      // Fallback between f16/f32 if only one quantization exists in prebuilt list
+      const alt = id.includes("-q4f32_1-MLC")
+        ? id.replace("-q4f32_1-MLC", "-q4f16_1-MLC")
+        : id.replace("-q4f16_1-MLC", "-q4f32_1-MLC");
+      if (has(alt)) return alt;
     }
     return id;
+  }
+
+  function isLikelyVramOrDeviceLossError(err) {
+    const msg = String(err?.message || err || "").toLowerCase();
+    return (
+      msg.includes("memory") ||
+      msg.includes("oom") ||
+      msg.includes("out of") ||
+      msg.includes("buffer") ||
+      msg.includes("allocation") ||
+      msg.includes("device") ||
+      msg.includes("lost") ||
+      msg.includes("destroyed") ||
+      msg.includes("disposed") ||
+      msg.includes("instance") ||
+      msg.includes("abort") ||
+      msg.includes("shader") ||
+      msg.includes("storage")
+    );
   }
 
   async function loadWebLLMModule() {
@@ -209,10 +261,12 @@ window.MAPP_AI = (() => {
   async function isBrowserModelCached(modelId) {
     try {
       const gpu = await checkWebGPU();
-      const resolved = resolveModelIdForGPU(modelId, gpu.hasF16);
       const webllm = await loadWebLLMModule();
       if (typeof webllm.hasModelInCache === "function") {
-        return !!(await webllm.hasModelInCache(resolved));
+        const stdId = resolveModelIdForGPU(modelId, gpu.hasF16, webllm, false);
+        if (await webllm.hasModelInCache(stdId)) return true;
+        const lowId = resolveModelIdForGPU(modelId, gpu.hasF16, webllm, true);
+        if (lowId !== stdId && (await webllm.hasModelInCache(lowId))) return true;
       }
     } catch {}
     return false;
@@ -225,26 +279,59 @@ window.MAPP_AI = (() => {
       throw new Error(gpu.reason);
     }
 
-    const resolvedId = resolveModelIdForGPU(requestedModelId, gpu.hasF16);
-    if (browserEngine && loadedBrowserModelId === resolvedId) {
-      emitBrowserStatus({ phase: "ready", progress: 1, text: `Ready on GPU · ${resolvedId}`, modelId: resolvedId });
-      return { engine: browserEngine, modelId: resolvedId };
+    const mobile = isMobileDevice();
+    const initialId = resolveModelIdForGPU(requestedModelId, gpu.hasF16, null, false);
+    if (browserEngine && (loadedBrowserModelId === initialId || loadedBrowserModelId === initialId + "-1k")) {
+      emitBrowserStatus({
+        phase: "ready",
+        progress: 1,
+        text: `Ready on GPU · ${formatModelName(loadedBrowserModelId)}`,
+        modelId: loadedBrowserModelId,
+      });
+      return { engine: browserEngine, modelId: loadedBrowserModelId };
     }
 
-    if (browserInitPromise && browserState.modelId === resolvedId) {
+    if (browserInitPromise && (browserState.modelId === initialId || browserState.modelId === initialId + "-1k")) {
       return browserInitPromise;
     }
 
     browserInitPromise = (async () => {
+      let resolvedId = initialId;
       try {
         emitBrowserStatus({
           phase: "loading",
           progress: 0.02,
-          text: "Loading WebGPU AI runtime…",
-          modelId: resolvedId,
+          text: `Loading WebGPU runtime for ${formatModelName(initialId)}…`,
+          modelId: initialId,
         });
 
         const webllm = await loadWebLLMModule();
+
+        // On mobile devices, prefer the low-VRAM `-1k` variant when available unless the full variant is already cached
+        const stdId = resolveModelIdForGPU(requestedModelId, gpu.hasF16, webllm, false);
+        const lowId = resolveModelIdForGPU(requestedModelId, gpu.hasF16, webllm, true);
+        resolvedId = stdId;
+        if (mobile && lowId !== stdId) {
+          let stdCached = false;
+          try {
+            if (typeof webllm.hasModelInCache === "function") {
+              stdCached = !!(await webllm.hasModelInCache(stdId));
+            }
+          } catch {}
+          if (!stdCached) {
+            resolvedId = lowId;
+          }
+        }
+
+        if (browserEngine && loadedBrowserModelId === resolvedId) {
+          emitBrowserStatus({
+            phase: "ready",
+            progress: 1,
+            text: `Ready on GPU · ${formatModelName(resolvedId)}`,
+            modelId: resolvedId,
+          });
+          return { engine: browserEngine, modelId: resolvedId };
+        }
 
         // If switching to a different model, unload the previous engine first to free GPU VRAM
         if (browserEngine && loadedBrowserModelId !== resolvedId) {
@@ -253,32 +340,56 @@ window.MAPP_AI = (() => {
           loadedBrowserModelId = "";
         }
 
-        const engine = await webllm.CreateMLCEngine(resolvedId, {
-          initProgressCallback: (report) => {
-            const pct = typeof report?.progress === "number" ? Math.max(0, Math.min(1, report.progress)) : 0;
-            const txt = String(report?.text || "Downloading & compiling model…");
+        const createWithId = async (targetId) => {
+          return await webllm.CreateMLCEngine(targetId, {
+            initProgressCallback: (report) => {
+              const pct = typeof report?.progress === "number" ? Math.max(0, Math.min(1, report.progress)) : 0;
+              const txt = String(report?.text || `Downloading & compiling ${formatModelName(targetId)}…`);
+              emitBrowserStatus({
+                phase: "loading",
+                progress: pct,
+                text: txt,
+                modelId: targetId,
+              });
+            },
+          });
+        };
+
+        let engine = null;
+        try {
+          engine = await createWithId(resolvedId);
+        } catch (firstErr) {
+          // If the full-context model failed on a tight GPU and a `-1k` low-VRAM variant exists, automatically fall back to `-1k`
+          if (lowId !== resolvedId && isLikelyVramOrDeviceLossError(firstErr)) {
+            resolvedId = lowId;
             emitBrowserStatus({
               phase: "loading",
-              progress: pct,
-              text: txt,
+              progress: 0.05,
+              text: `Retrying ${formatModelName(resolvedId)} in low-VRAM mobile mode…`,
               modelId: resolvedId,
             });
-          },
-        });
+            engine = await createWithId(resolvedId);
+          } else {
+            throw firstErr;
+          }
+        }
 
         browserEngine = engine;
         loadedBrowserModelId = resolvedId;
         emitBrowserStatus({
           phase: "ready",
           progress: 1,
-          text: `Ready on device GPU · ${resolvedId}`,
+          text: `Ready on device GPU · ${formatModelName(resolvedId)}`,
           modelId: resolvedId,
         });
         return { engine, modelId: resolvedId };
       } catch (err) {
-        const msg = err?.message || "Failed to download or initialize in-browser AI model";
-        emitBrowserStatus({ phase: "error", progress: 0, text: msg, modelId: resolvedId });
-        throw err;
+        const rawMsg = err?.message || "Failed to download or initialize in-browser AI model";
+        const friendlyMsg = mobile && isLikelyVramOrDeviceLossError(err)
+          ? `${rawMsg}. Tip: On phones, switch to "Qwen 2.5 0.5B (Tiny · ~400 MB)" or "Llama 3.2 1B" in Local AI settings.`
+          : rawMsg;
+        emitBrowserStatus({ phase: "error", progress: 0, text: friendlyMsg, modelId: resolvedId });
+        throw new Error(friendlyMsg);
       } finally {
         browserInitPromise = null;
       }
@@ -300,9 +411,17 @@ window.MAPP_AI = (() => {
         if (typeof webllm.deleteModelAllInfoInCache === "function") {
           const targets = new Set();
           if (prevId) {
-            targets.add(prevId);
-            targets.add(prevId.replace("-q4f16_1-MLC", "-q4f32_1-MLC"));
-            targets.add(prevId.replace("-q4f32_1-MLC", "-q4f16_1-MLC"));
+            const base = prevId.replace(/-1k$/, "");
+            for (const variant of [
+              base,
+              base + "-1k",
+              base.replace("-q4f16_1-MLC", "-q4f32_1-MLC"),
+              base.replace("-q4f16_1-MLC", "-q4f32_1-MLC") + "-1k",
+              base.replace("-q4f32_1-MLC", "-q4f16_1-MLC"),
+              base.replace("-q4f32_1-MLC", "-q4f16_1-MLC") + "-1k",
+            ]) {
+              targets.add(variant);
+            }
           }
           for (const id of targets) {
             try { await webllm.deleteModelAllInfoInCache(id); } catch {}
@@ -320,12 +439,32 @@ window.MAPP_AI = (() => {
 
   async function browserChat(settings, messages, maxTokens, temperature) {
     const started = performance.now();
-    const { engine, modelId } = await ensureBrowserEngine(settings.browserModel || DEFAULT_BROWSER_MODEL);
-    const reply = await engine.chat.completions.create({
-      messages,
-      max_tokens: maxTokens,
-      temperature,
-    });
+    const wantedModel = settings.browserModel || DEFAULT_BROWSER_MODEL;
+    let { engine, modelId } = await ensureBrowserEngine(wantedModel);
+    let reply;
+    try {
+      reply = await engine.chat.completions.create({
+        messages,
+        max_tokens: maxTokens,
+        temperature,
+      });
+    } catch (err) {
+      // Mobile browsers often drop the WebGPU device when backgrounded or locking the screen.
+      // Reset the stale engine reference and automatically recover once from the local cache.
+      if (isLikelyVramOrDeviceLossError(err)) {
+        try { await engine.unload(); } catch {}
+        browserEngine = null;
+        loadedBrowserModelId = "";
+        ({ engine, modelId } = await ensureBrowserEngine(wantedModel));
+        reply = await engine.chat.completions.create({
+          messages,
+          max_tokens: maxTokens,
+          temperature,
+        });
+      } else {
+        throw err;
+      }
+    }
     let content = String(reply?.choices?.[0]?.message?.content || "").trim();
     // Strip optional <think>...</think> blocks if a reasoning model emits them
     content = content.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
@@ -564,6 +703,8 @@ window.MAPP_AI = (() => {
     DEFAULT_BROWSER_MODEL,
     BROWSER_MODELS,
     PRESETS,
+    isMobileDevice,
+    formatModelName,
     loadSettings,
     saveSettings,
     checkWebGPU,
