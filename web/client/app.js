@@ -1862,8 +1862,9 @@
   });
 
   // --- Virtual Folder Mode (stored privately per user on device) ---
+  const ARCHIVED_FOLDER_ID = "vf-archived";
   let virtualFolderMode = false;
-  let virtualFolders = []; // [{ id, name, collapsed, convIds: [] }]
+  let virtualFolders = []; // [{ id, name, collapsed, system?, convIds: [] }]
   let draggingConvId = "";
   let editingFolderId = "";
   let pendingMoveConvIdOnCreate = "";
@@ -1872,6 +1873,34 @@
 
   function vfolderStorageKey() {
     return `onlyus:vfolders:${me?.id || "anon"}`;
+  }
+
+  function ensureArchivedFolder() {
+    let arch = virtualFolders.find((f) => f.id === ARCHIVED_FOLDER_ID);
+    if (!arch) {
+      arch = {
+        id: ARCHIVED_FOLDER_ID,
+        name: "Archived",
+        collapsed: true,
+        system: true,
+        convIds: [],
+      };
+      virtualFolders.push(arch);
+    } else {
+      arch.system = true;
+      if (!arch.name) arch.name = "Archived";
+    }
+    return arch;
+  }
+
+  function isArchivedFolder(folder) {
+    return Boolean(folder && folder.id === ARCHIVED_FOLDER_ID);
+  }
+
+  function isArchivedConv(convId) {
+    if (!convId) return false;
+    const arch = virtualFolders.find((f) => f.id === ARCHIVED_FOLDER_ID);
+    return Boolean(arch && arch.convIds.includes(convId));
   }
 
   function loadVirtualFolders() {
@@ -1889,15 +1918,18 @@
               id: f.id,
               name: f.name.trim() || "Folder",
               collapsed: !!f.collapsed,
+              system: f.id === ARCHIVED_FOLDER_ID,
               convIds: Array.isArray(f.convIds) ? Array.from(new Set(f.convIds.filter((x) => typeof x === "string" && x))) : [],
             }));
         }
       }
     } catch {}
+    ensureArchivedFolder();
     paintFolderModeUI();
   }
 
   function saveVirtualFolders() {
+    ensureArchivedFolder();
     try {
       localStorage.setItem(vfolderStorageKey(), JSON.stringify({
         enabled: virtualFolderMode,
@@ -1918,48 +1950,101 @@
     }
   }
 
+  function foldersForConv(convId) {
+    if (!convId) return [];
+    return virtualFolders.filter((f) => f.convIds.includes(convId));
+  }
+
   function folderForConv(convId) {
     if (!convId) return null;
     return virtualFolders.find((f) => f.convIds.includes(convId)) || null;
   }
 
-  function moveConvToFolder(convId, folderId, notify = true) {
-    if (!convId) return;
-    for (const f of virtualFolders) {
-      f.convIds = f.convIds.filter((id) => id !== convId);
-    }
-    let targetFolder = null;
-    if (folderId) {
-      targetFolder = virtualFolders.find((f) => f.id === folderId) || null;
-      if (targetFolder) {
-        targetFolder.convIds.push(convId);
-        targetFolder.collapsed = false;
-      }
-    }
+  function removeConvFromFolder(convId, folderId, notify = true) {
+    if (!convId || !folderId) return;
+    const target = virtualFolders.find((f) => f.id === folderId);
+    if (!target || !target.convIds.includes(convId)) return;
+    target.convIds = target.convIds.filter((id) => id !== convId);
     saveVirtualFolders();
     paintFolderModeUI();
     renderSidebar();
     if (notify) {
       const conv = conversations.find((c) => c.id === convId);
       const cname = conv ? convTitle(conv) : "Chat";
-      if (targetFolder) {
-        showToast(`Moved "${cname}" to ${targetFolder.name}`);
-      } else {
-        showToast(`Removed "${cname}" from folder`);
+      showToast(isArchivedFolder(target) ? `Unarchived “${cname}”` : `Removed “${cname}” from ${target.name}`);
+    }
+  }
+
+  function moveConvToFolder(convId, folderId, notify = true) {
+    if (!convId) return;
+    const conv = conversations.find((c) => c.id === convId);
+    const cname = conv ? convTitle(conv) : "Chat";
+
+    if (!folderId) {
+      // Unarchive / remove from all folders
+      const wasArchived = isArchivedConv(convId);
+      for (const f of virtualFolders) {
+        f.convIds = f.convIds.filter((id) => id !== convId);
       }
+      saveVirtualFolders();
+      paintFolderModeUI();
+      renderSidebar();
+      if (notify) {
+        showToast(wasArchived ? `Unarchived “${cname}”` : `Removed “${cname}” from folders`);
+      }
+      return;
+    }
+
+    const targetFolder = virtualFolders.find((f) => f.id === folderId) || null;
+    if (!targetFolder) return;
+
+    if (isArchivedFolder(targetFolder)) {
+      // Archiving removes the chat from regular folders & hides it from All / Unread / Favorites / Groups
+      for (const f of virtualFolders) {
+        if (f.id !== ARCHIVED_FOLDER_ID) {
+          f.convIds = f.convIds.filter((id) => id !== convId);
+        }
+      }
+      if (!targetFolder.convIds.includes(convId)) {
+        targetFolder.convIds.push(convId);
+      }
+    } else {
+      // Regular virtual folder: keep chat visible in All ++, unarchive if it was archived, and add to this folder
+      const arch = ensureArchivedFolder();
+      arch.convIds = arch.convIds.filter((id) => id !== convId);
+      if (!targetFolder.convIds.includes(convId)) {
+        targetFolder.convIds.push(convId);
+      }
+      targetFolder.collapsed = false;
+    }
+
+    saveVirtualFolders();
+    paintFolderModeUI();
+    renderSidebar();
+    if (notify) {
+      showToast(isArchivedFolder(targetFolder)
+        ? `Archived “${cname}”`
+        : `Added “${cname}” to ${targetFolder.name}`);
     }
   }
 
   function createVirtualFolder(name) {
     const clean = String(name || "").trim();
     if (!clean) return null;
+    ensureArchivedFolder();
     const folder = {
       id: "vf-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
       name: clean,
       collapsed: false,
       convIds: [],
     };
-    virtualFolders.push(folder);
+    // Keep custom folders neatly before the built-in Archived folder
+    const archIdx = virtualFolders.findIndex((f) => f.id === ARCHIVED_FOLDER_ID);
+    if (archIdx >= 0) {
+      virtualFolders.splice(archIdx, 0, folder);
+    } else {
+      virtualFolders.push(folder);
+    }
     virtualFolderMode = true;
     saveVirtualFolders();
     paintFolderModeUI();
@@ -1968,6 +2053,7 @@
   }
 
   function openCreateOrRenameFolderModal(folder = null, moveConvAfterCreate = "") {
+    if (folder && isArchivedFolder(folder)) return;
     editingFolderId = folder ? folder.id : "";
     pendingMoveConvIdOnCreate = moveConvAfterCreate || "";
     $("vfolder-create-title").textContent = folder ? "Rename Virtual Folder" : "New Virtual Folder";
@@ -1997,7 +2083,7 @@
     }
     for (const c of matching) {
       const inThis = folder.convIds.includes(c.id);
-      const otherFolder = !inThis ? folderForConv(c.id) : null;
+      const otherNames = foldersForConv(c.id).filter((f) => f.id !== folder.id).map((f) => f.name);
       const row = document.createElement("label");
       row.className = "vfolder-pick-row";
       row.innerHTML = `
@@ -2005,7 +2091,7 @@
         <div class="avatar sm"></div>
         <div class="vfolder-pick-info">
           <strong>${escapeHtml(convTitle(c))}</strong>
-          <span>${isGroupConv(c) ? `Group · ${(c.members || []).length} members` : "@" + escapeHtml(c.peer?.handle || "")}${otherFolder ? ` · currently in ${escapeHtml(otherFolder.name)}` : ""}</span>
+          <span>${isGroupConv(c) ? `Group · ${(c.members || []).length} members` : "@" + escapeHtml(c.peer?.handle || "")}${otherNames.length ? ` · in ${escapeHtml(otherNames.join(", "))}` : ""}</span>
         </div>
       `;
       renderConvAvatar(row.querySelector(".avatar"), c, false);
@@ -2014,9 +2100,7 @@
         if (cb.checked) {
           moveConvToFolder(c.id, folder.id, false);
         } else {
-          folder.convIds = folder.convIds.filter((id) => id !== c.id);
-          saveVirtualFolders();
-          renderSidebar();
+          removeConvFromFolder(c.id, folder.id, false);
         }
         renderAddChatsToFolderList();
       });
@@ -2028,7 +2112,9 @@
     const folder = virtualFolders.find((f) => f.id === folderId);
     if (!folder) return;
     activeAddFolderId = folder.id;
-    $("vfolder-add-title").textContent = `Add Chats to “${folder.name}”`;
+    $("vfolder-add-title").textContent = isArchivedFolder(folder)
+      ? "Archive Chats"
+      : `Add Chats to “${folder.name}”`;
     if ($("vfolder-add-search")) $("vfolder-add-search").value = "";
     renderAddChatsToFolderList();
     $("vfolder-add-dialog").showModal();
@@ -2037,53 +2123,56 @@
   function openMoveToFolderModal(convId) {
     const conv = conversations.find((c) => c.id === convId);
     if (!conv) return;
+    ensureArchivedFolder();
     activeMoveConvId = convId;
-    const curFolder = folderForConv(convId);
-    $("vfolder-move-sub").textContent = `Choose a virtual folder for “${convTitle(conv)}”`;
+    const archived = isArchivedConv(convId);
+    $("vfolder-move-sub").textContent = `Organize “${convTitle(conv)}” into a virtual folder`;
     const listEl = $("vfolder-move-list");
     listEl.innerHTML = "";
 
     const folderSvg = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>`;
+    const archiveSvg = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>`;
 
-    if (!virtualFolders.length) {
-      const empty = document.createElement("div");
-      empty.className = "list-empty";
-      empty.textContent = "No virtual folders yet. Create one below to organize your chats.";
-      listEl.appendChild(empty);
-    } else {
-      for (const f of virtualFolders) {
-        const isCurrent = curFolder?.id === f.id;
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "vfolder-move-opt" + (isCurrent ? " is-current" : "");
-        const count = f.convIds.filter((id) => conversations.some((x) => x.id === id)).length;
-        btn.innerHTML = `
-          <span class="vfolder-ico">${folderSvg}</span>
-          <span class="vfolder-move-opt-name">${escapeHtml(f.name)}</span>
-          <span class="vfolder-move-opt-count">${isCurrent ? "✓ Current" : `${count}`}</span>
-        `;
-        btn.addEventListener("click", () => {
-          virtualFolderMode = true;
-          moveConvToFolder(convId, f.id, true);
-          $("vfolder-move-dialog").close();
-        });
-        listEl.appendChild(btn);
-      }
-    }
-
-    if (curFolder) {
-      const unfileBtn = document.createElement("button");
-      unfileBtn.type = "button";
-      unfileBtn.className = "vfolder-move-opt";
-      unfileBtn.innerHTML = `
-        <span class="vfolder-ico">↩</span>
-        <span class="vfolder-move-opt-name">Remove from “${escapeHtml(curFolder.name)}” (Unfiled)</span>
+    for (const f of virtualFolders) {
+      const isArch = isArchivedFolder(f);
+      const isIn = f.convIds.includes(convId);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "vfolder-move-opt" + (isIn ? " is-current" : "");
+      const count = f.convIds.filter((id) => conversations.some((x) => x.id === id)).length;
+      const rightLabel = isIn
+        ? (isArch ? "✓ Archived · Unarchive" : "✓ In folder · Remove")
+        : (isArch ? `Hide from All & Unread (${count})` : `${count}`);
+      btn.innerHTML = `
+        <span class="vfolder-ico">${isArch ? archiveSvg : folderSvg}</span>
+        <span class="vfolder-move-opt-name">${escapeHtml(f.name)}</span>
+        <span class="vfolder-move-opt-count">${escapeHtml(rightLabel)}</span>
       `;
-      unfileBtn.addEventListener("click", () => {
-        moveConvToFolder(convId, "", true);
+      btn.addEventListener("click", () => {
+        if (isIn) {
+          removeConvFromFolder(convId, f.id, true);
+        } else {
+          if (!isArch) virtualFolderMode = true;
+          moveConvToFolder(convId, f.id, true);
+        }
         $("vfolder-move-dialog").close();
       });
-      listEl.appendChild(unfileBtn);
+      listEl.appendChild(btn);
+    }
+
+    if (archived) {
+      const unarchBtn = document.createElement("button");
+      unarchBtn.type = "button";
+      unarchBtn.className = "vfolder-move-opt";
+      unarchBtn.innerHTML = `
+        <span class="vfolder-ico">↩</span>
+        <span class="vfolder-move-opt-name">Restore to All Chats (Unarchive)</span>
+      `;
+      unarchBtn.addEventListener("click", () => {
+        removeConvFromFolder(convId, ARCHIVED_FOLDER_ID, true);
+        $("vfolder-move-dialog").close();
+      });
+      listEl.appendChild(unarchBtn);
     }
 
     $("vfolder-move-dialog").showModal();
@@ -2245,7 +2334,7 @@
     if (unfileBtn) {
       unfileBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        moveConvToFolder(c.id, "", true);
+        removeConvFromFolder(c.id, opts.folderId, true);
       });
     }
 
@@ -2301,9 +2390,11 @@
   }
 
   function renderSidebar() {
+    ensureArchivedFolder();
     const q = searchQuery.trim().toLowerCase();
-    // Unread & Favorites badges
-    const unreadSum = conversations.reduce((s, c) => s + (c.unreadCount || 0), 0);
+    // Unread & Favorites badges exclude Archived chats
+    const activeConvs = conversations.filter((c) => !isArchivedConv(c.id));
+    const unreadSum = activeConvs.reduce((s, c) => s + (c.unreadCount || 0), 0);
     $("total-unread").textContent = String(unreadSum);
     $("total-unread").hidden = unreadSum === 0;
     const railUnread = $("rail-unread");
@@ -2312,17 +2403,17 @@
       railUnread.hidden = unreadSum === 0;
     }
 
-    const favCount = conversations.filter((c) => isFavoriteConv(c.id)).length;
+    const favCount = activeConvs.filter((c) => isFavoriteConv(c.id)).length;
     const favBadge = $("favorites-count");
     if (favBadge) {
       favBadge.textContent = String(favCount);
       favBadge.hidden = favCount === 0;
     }
 
-    // Filtered chat list (All | Unread | Favorites | Groups)
+    // Filtered chat list (All | Unread | Favorites | Groups) — Archived chats never appear here
     const chatList = $("chat-list");
     chatList.innerHTML = "";
-    const filteredConvs = conversations.filter((c) => {
+    const filteredConvs = activeConvs.filter((c) => {
       if (sideTab === "unread" && !(c.unreadCount > 0)) return false;
       if (sideTab === "favorites" && !isFavoriteConv(c.id)) return false;
       if (sideTab === "groups" && !isGroupConv(c)) return false;
@@ -2335,24 +2426,25 @@
 
     paintFolderModeUI();
 
+    const folderSvg = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>`;
+    const archiveSvg = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>`;
+
     if (virtualFolderMode && !q) {
-      const byId = new Map(filteredConvs.map((c) => [c.id, c]));
-      const filedIds = new Set();
-      const folderSvg = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>`;
+      const allById = new Map(conversations.map((c) => [c.id, c]));
+      const activeById = new Map(filteredConvs.map((c) => [c.id, c]));
 
       for (const folder of virtualFolders) {
+        const isArch = isArchivedFolder(folder);
+        const lookupMap = isArch ? allById : activeById;
         const folderConvs = [];
         for (const cid of folder.convIds) {
-          const found = byId.get(cid);
-          if (found) {
-            folderConvs.push(found);
-            filedIds.add(cid);
-          }
+          const found = lookupMap.get(cid);
+          if (found) folderConvs.push(found);
         }
         const folderUnread = folderConvs.reduce((s, c) => s + (c.unreadCount || 0), 0);
 
         const sec = document.createElement("div");
-        sec.className = "vfolder-section" + (folder.collapsed ? "" : " is-open");
+        sec.className = "vfolder-section" + (folder.collapsed ? "" : " is-open") + (isArch ? " is-archived" : "");
 
         const hdr = document.createElement("div");
         hdr.className = "vfolder-row";
@@ -2360,14 +2452,14 @@
         hdr.tabIndex = 0;
         hdr.innerHTML = `
           <span class="vfolder-chevron">▸</span>
-          <span class="vfolder-ico">${folderSvg}</span>
+          <span class="vfolder-ico">${isArch ? archiveSvg : folderSvg}</span>
           <span class="vfolder-name">${escapeHtml(folder.name)}</span>
           <span class="vfolder-count">${folderConvs.length}</span>
-          ${folder.collapsed && folderUnread > 0 ? `<span class="vfolder-unread-dot">${folderUnread > 99 ? "99+" : folderUnread}</span>` : ""}
+          ${folder.collapsed && folderUnread > 0 && !isArch ? `<span class="vfolder-unread-dot">${folderUnread > 99 ? "99+" : folderUnread}</span>` : ""}
           <span class="vfolder-row-actions">
-            <button type="button" class="vfolder-act-btn" data-vf-add title="Add chat to folder">+ Add</button>
-            <button type="button" class="vfolder-act-btn" data-vf-rename title="Rename folder">✎</button>
-            <button type="button" class="vfolder-act-btn danger" data-vf-del title="Delete folder">✕</button>
+            <button type="button" class="vfolder-act-btn" data-vf-add title="${isArch ? "Archive chats" : "Add chat to folder"}">+ Add</button>
+            ${!isArch ? `<button type="button" class="vfolder-act-btn" data-vf-rename title="Rename folder">✎</button>` : ""}
+            ${!isArch ? `<button type="button" class="vfolder-act-btn danger" data-vf-del title="Delete folder">✕</button>` : ""}
           </span>
         `;
 
@@ -2389,17 +2481,23 @@
           e.stopPropagation();
           openAddChatsToFolderModal(folder.id);
         });
-        hdr.querySelector("[data-vf-rename]").addEventListener("click", (e) => {
-          e.stopPropagation();
-          openCreateOrRenameFolderModal(folder, "");
-        });
-        hdr.querySelector("[data-vf-del]").addEventListener("click", (e) => {
-          e.stopPropagation();
-          virtualFolders = virtualFolders.filter((x) => x.id !== folder.id);
-          saveVirtualFolders();
-          renderSidebar();
-          showToast(`Removed folder “${folder.name}”`);
-        });
+        const renBtn = hdr.querySelector("[data-vf-rename]");
+        if (renBtn) {
+          renBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openCreateOrRenameFolderModal(folder, "");
+          });
+        }
+        const delBtn = hdr.querySelector("[data-vf-del]");
+        if (delBtn) {
+          delBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            virtualFolders = virtualFolders.filter((x) => x.id !== folder.id);
+            saveVirtualFolders();
+            renderSidebar();
+            showToast(`Removed folder “${folder.name}”`);
+          });
+        }
 
         // Drag-and-drop onto folder header or body
         sec.addEventListener("dragover", (e) => {
@@ -2427,11 +2525,11 @@
           if (!folderConvs.length) {
             const emptyDrop = document.createElement("div");
             emptyDrop.className = "vfolder-empty-drop";
-            emptyDrop.innerHTML = `<span>Drop a chat here</span>`;
+            emptyDrop.innerHTML = `<span>${isArch ? "Drop a chat here to archive" : "Drop a chat here"}</span>`;
             const addBtn = document.createElement("button");
             addBtn.type = "button";
             addBtn.className = "vfolder-add-inline";
-            addBtn.textContent = "+ Add chat";
+            addBtn.textContent = isArch ? "+ Archive chat" : "+ Add chat";
             addBtn.addEventListener("click", () => openAddChatsToFolderModal(folder.id));
             emptyDrop.appendChild(addBtn);
             body.appendChild(emptyDrop);
@@ -2442,7 +2540,7 @@
             const addMore = document.createElement("button");
             addMore.type = "button";
             addMore.className = "vfolder-add-inline";
-            addMore.textContent = "+ Add chat";
+            addMore.textContent = isArch ? "+ Archive chat" : "+ Add chat";
             addMore.addEventListener("click", () => openAddChatsToFolderModal(folder.id));
             body.appendChild(addMore);
           }
@@ -2452,41 +2550,72 @@
         chatList.appendChild(sec);
       }
 
-      // Unfiled chats below folders (also a drop zone to remove a chat from a folder)
-      const unfiledConvs = filteredConvs.filter((c) => !filedIds.has(c.id));
-      const unfiledZone = document.createElement("div");
-      unfiledZone.className = "vfolder-unfiled-zone";
-      if (virtualFolders.length > 0) {
-        const lbl = document.createElement("div");
-        lbl.className = "vfolder-unfiled-label";
-        lbl.textContent = unfiledConvs.length ? "Other Chats" : "Drop here to remove from folder";
-        unfiledZone.appendChild(lbl);
+      // Main All ++ chat list below folders (regular folders NEVER remove chats from here; only Archived does!)
+      // Also acts as a drop zone to unarchive a chat dragged out of Archived.
+      const mainZone = document.createElement("div");
+      mainZone.className = "vfolder-unfiled-zone";
+      const lbl = document.createElement("div");
+      lbl.className = "vfolder-unfiled-label";
+      lbl.textContent = sideTab === "all" ? "All Chats" : (sideTab === "unread" ? "Unread Chats" : (sideTab === "favorites" ? "Favorites" : "Groups"));
+      mainZone.appendChild(lbl);
+      for (const c of filteredConvs) {
+        mainZone.appendChild(buildConvItemEl(c, { draggable: true }));
       }
-      for (const c of unfiledConvs) {
-        unfiledZone.appendChild(buildConvItemEl(c, { draggable: true }));
-      }
-      unfiledZone.addEventListener("dragover", (e) => {
+      mainZone.addEventListener("dragover", (e) => {
         e.preventDefault();
         try { e.dataTransfer.dropEffect = "move"; } catch {}
-        unfiledZone.classList.add("is-drop-target");
+        mainZone.classList.add("is-drop-target");
       });
-      unfiledZone.addEventListener("dragleave", (e) => {
-        if (!unfiledZone.contains(e.relatedTarget)) {
-          unfiledZone.classList.remove("is-drop-target");
+      mainZone.addEventListener("dragleave", (e) => {
+        if (!mainZone.contains(e.relatedTarget)) {
+          mainZone.classList.remove("is-drop-target");
         }
       });
-      unfiledZone.addEventListener("drop", (e) => {
+      mainZone.addEventListener("drop", (e) => {
         e.preventDefault();
-        unfiledZone.classList.remove("is-drop-target");
+        mainZone.classList.remove("is-drop-target");
         const cid = draggingConvId || (e.dataTransfer ? e.dataTransfer.getData("text/plain") : "");
-        if (cid && folderForConv(cid)) {
-          moveConvToFolder(cid, "", true);
+        if (cid && isArchivedConv(cid)) {
+          removeConvFromFolder(cid, ARCHIVED_FOLDER_ID, true);
         }
       });
-      chatList.appendChild(unfiledZone);
+      chatList.appendChild(mainZone);
     } else {
       for (const c of filteredConvs) {
         chatList.appendChild(buildConvItemEl(c, { draggable: false }));
+      }
+      // When Folder Mode is off, show a subtle light shortcut to Archived if any chats are archived
+      if (!q && sideTab === "all") {
+        const arch = ensureArchivedFolder();
+        const archCount = arch.convIds.filter((id) => conversations.some((c) => c.id === id)).length;
+        if (archCount > 0) {
+          const archShortcut = document.createElement("div");
+          archShortcut.className = "vfolder-row";
+          archShortcut.setAttribute("role", "button");
+          archShortcut.tabIndex = 0;
+          archShortcut.style.marginTop = "6px";
+          archShortcut.innerHTML = `
+            <span class="vfolder-chevron">▸</span>
+            <span class="vfolder-ico">${archiveSvg}</span>
+            <span class="vfolder-name">Archived</span>
+            <span class="vfolder-count">${archCount}</span>
+          `;
+          const openArch = () => {
+            virtualFolderMode = true;
+            arch.collapsed = false;
+            saveVirtualFolders();
+            paintFolderModeUI();
+            renderSidebar();
+          };
+          archShortcut.addEventListener("click", openArch);
+          archShortcut.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              openArch();
+            }
+          });
+          chatList.appendChild(archShortcut);
+        }
       }
     }
 
@@ -2541,7 +2670,10 @@
           : sideTab === "groups"
             ? "noGroupChats"
             : "noChats";
-      chatList.innerHTML = `<div class="list-empty">${escapeHtml(I18N.t(emptyKey))}</div>`;
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "list-empty";
+      emptyEl.textContent = I18N.t(emptyKey);
+      chatList.prepend(emptyEl);
     }
   }
 
