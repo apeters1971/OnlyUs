@@ -317,32 +317,55 @@
       if (!installPrompt && window.__onlyusInstallPrompt) {
         installPrompt = window.__onlyusInstallPrompt;
       }
+      const standalone = isStandalone();
       const btn = $("install-now-btn");
       const hint = $("install-status-hint");
-      if (btn) btn.hidden = !installPrompt;
+      if (btn) btn.hidden = !installPrompt || standalone;
       document.querySelectorAll(".install-open").forEach((b) => {
-        b.classList.toggle("install-ready", !!installPrompt);
+        b.hidden = standalone;
+        b.classList.toggle("install-ready", !!installPrompt && !standalone);
       });
       if (!hint) return;
-      if (isStandalone()) {
+      if (standalone) {
         hint.textContent = "✓ OnlyUs is already running as an installed app.";
         hint.hidden = false;
       } else if (installPrompt) {
         hint.textContent = "✓ One-tap Home Screen install is ready on this device.";
         hint.hidden = false;
       } else if (location.protocol !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
-        hint.textContent = "ℹ️ Android/iOS Home Screen install requires HTTPS (with fullchain.pem).";
+        hint.textContent = "⚠️ Android Chrome only enables the 1-tap Install button over trusted HTTPS (use fullchain.pem, not HTTP or self-signed TLS).";
+        hint.hidden = false;
+      } else if (/Android/i.test(navigator.userAgent || "")) {
+        hint.textContent = "ℹ️ Waiting for Android Chrome install prompt. Make sure the site uses a trusted HTTPS cert (fullchain.pem) and isn’t already installed, or tap ⋮ → “Add to Home screen”.";
         hint.hidden = false;
       } else {
         hint.hidden = true;
       }
     };
 
+    const triggerNativeInstall = async () => {
+      const promptEv = installPrompt || window.__onlyusInstallPrompt;
+      if (!promptEv) return false;
+      try {
+        promptEv.prompt();
+        const choice = await promptEv.userChoice.catch(() => null);
+        if (choice?.outcome === "accepted") {
+          installPrompt = null;
+          window.__onlyusInstallPrompt = null;
+          syncInstallUI();
+        }
+        $("install-dialog")?.close();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
     // Pick up any early beforeinstallprompt captured in <head> before app.js loaded!
     if (window.__onlyusInstallPrompt) {
       installPrompt = window.__onlyusInstallPrompt;
-      syncInstallUI();
     }
+    syncInstallUI();
 
     window.addEventListener("onlyus-install-ready", () => {
       installPrompt = window.__onlyusInstallPrompt || installPrompt;
@@ -358,12 +381,17 @@
       installPrompt = null;
       window.__onlyusInstallPrompt = null;
       syncInstallUI();
-      $("install-dialog").close();
+      $("install-dialog")?.close();
       showToast("OnlyUs installed on your Home Screen!");
     });
     document.querySelectorAll(".install-open").forEach((b) => {
-      b.addEventListener("click", () => {
+      b.addEventListener("click", async () => {
         syncInstallUI();
+        // True 1-tap Home Screen install whenever Chrome/Edge has provided beforeinstallprompt!
+        if (!isStandalone() && (installPrompt || window.__onlyusInstallPrompt)) {
+          const triggered = await triggerNativeInstall();
+          if (triggered) return;
+        }
         const urlInput = $("install-url-input");
         if (urlInput) urlInput.value = window.location.origin + "/";
         const shareBtn = $("btn-install-share");
@@ -394,16 +422,7 @@
       } catch {}
     });
     $("install-now-btn").addEventListener("click", async () => {
-      const promptEv = installPrompt || window.__onlyusInstallPrompt;
-      if (!promptEv) return;
-      promptEv.prompt();
-      const choice = await promptEv.userChoice.catch(() => null);
-      if (choice?.outcome === "accepted") {
-        installPrompt = null;
-        window.__onlyusInstallPrompt = null;
-        syncInstallUI();
-      }
-      $("install-dialog").close();
+      await triggerNativeInstall();
     });
   }
 
@@ -4074,11 +4093,22 @@
     }
     if (window.visualViewport) {
       window.visualViewport.addEventListener("resize", () => {
+        resetViewportScroll();
         if (chatAutoFollowBottom && activeConvId && navTab === "chat") {
           scrollToBottom(true);
         }
       });
     }
+    window.addEventListener("resize", () => {
+      resetViewportScroll();
+      if (locationMap && navTab === "location") {
+        locationMap.resize();
+      }
+      if (chatAutoFollowBottom && activeConvId && navTab === "chat") {
+        const scEl = $("messages-scroll");
+        if (scEl) scEl.scrollTop = scEl.scrollHeight;
+      }
+    });
   })();
 
   function openLightbox(url, filename) {
