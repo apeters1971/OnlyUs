@@ -863,9 +863,18 @@
           </div>
         </div>
 
-        <!-- Curated Emoji Picker (No animated GIFs) -->
+        <!-- Full Categorized & Searchable Emoji Picker -->
         <div id="emoji-picker" class="emoji-picker" hidden>
-          <div id="emoji-cats" class="emoji-cats"></div>
+          <div class="emoji-search-wrap">
+            <svg class="emoji-search-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="emoji-search-input" type="search" placeholder="Search emojis… (e.g. heart, laugh, coffee)" autocomplete="off" />
+            <button type="button" id="emoji-search-clear" class="emoji-search-clear" hidden aria-label="Clear search">✕</button>
+          </div>
+          <div id="emoji-cats" class="emoji-cats" role="tablist" aria-label="Emoji categories"></div>
+          <div class="emoji-subbar">
+            <span id="emoji-cat-title" class="emoji-cat-title">Smileys &amp; Emotion</span>
+            <div id="emoji-tones" class="emoji-tones" role="group" aria-label="Skin tone"></div>
+          </div>
           <div id="emoji-grid" class="emoji-grid"></div>
         </div>
 
@@ -1927,6 +1936,7 @@
   <script src="/static/backup.js"></script>
   <script src="/static/map.js"></script>
   <script src="/static/ai.js"></script>
+  <script src="/static/emojis.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

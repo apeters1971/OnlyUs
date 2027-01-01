@@ -4,17 +4,12 @@
   const CRYPTO = window.MAPP_CRYPTO;
   const P2P = window.MAPP_P2P;
   const AI = window.MAPP_AI;
-
-  // Curated native emoji catalog (clean & tasteful, zero animated GIFs)
-  const EMOJI_CATS = [
-    { icon: "😊", list: ["😀","😁","😂","🤣","😊","😇","🙂","😉","😍","🥰","😘","😋","😜","🤪","😎","🤩","🥳","😏","😌","🤔","🤗","🫡","🤫","🤭","😮","😲","😳","🥺","😢","😭","😤","😡","🤯","😴","🤒","🤠","🥸","🤓","😈","👻"] },
-    { icon: "👋", list: ["👍","👎","👏","🙌","🤝","🙏","🫶","❤️‍🔥","👋","✌️","🤞","🤟","🤘","👌","🤌","🤏","👈","👉","👆","👇","☝️","✋","🤚","🖐️","🖖","💪","✍️","🤳","💅","👂","👀","🧠"] },
-    { icon: "❤️", list: ["❤️","🧡","💛","💚","💙","💜","🖤","🤍","🤎","💔","❣️","💕","💞","💓","💗","💖","💘","💝","✨","🌟","💫","🔥","⚡","💥","💯","🎉","🎊","🎈","🎁","🏆","🥇","🎯"] },
-    { icon: "🌿", list: ["☀️","🌤️","⛅","🌧️","⛈️","🌈","❄️","🌙","⭐","🌍","🌊","🌸","🌺","🌻","🌹","🌷","🌿","🍀","🌲","🌵","🐶","🐱","🦊","🐻","🐼","🦁","🐸","🐧","🦋","🐝","🐢","🐬"] },
-    { icon: "☕", list: ["☕","🍵","🍺","🍷","🥂","🧃","🥐","🍕","🍔","🍟","🌮","🍣","🍜","🥗","🥑","🍓","🍒","🍑","🍋","🍉","🍎","🍰","🧁","🍪","🍫","🍿","🥨","🧀","🍳","🥞","🍨","🍩"] },
-    { icon: "🎵", list: ["🎵","🎶","🎸","🎹","🥁","🎺","🎻","🎤","🎧","🎬","📷","📹","🎮","🎲","♟️","⚽","🏀","🎾","🏐","🏊","🚴","🏃","🧘","✈️","🚗","🚆","⛵","🚀","🏕️","🏔️","🏖️","🗺️"] },
-    { icon: "🔒", list: ["🔒","🔓","🔑","🛡️","💻","📱","⌚","🖥️","⌨️","📡","🔋","💡","🔦","📎","📌","📝","📚","📅","⏰","⏳","📦","✉️","📬","🗂️","📊","📈","✅","❌","⚠️","ℹ️","❓","💬"] },
-  ];
+  const EMOJIS = window.MAPP_EMOJIS || {
+    SKIN_TONES: [{ id: "", label: "Default", swatch: "👋" }],
+    CATEGORIES: [{ id: "smileys", icon: "😊", title: "Smileys", items: [["😀","smile"],["❤️","heart"],["👍","thumbs up"]] }],
+    applySkinTone: (e) => e,
+    search: () => [],
+  };
 
   const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 
@@ -4865,48 +4860,193 @@
     }
   });
 
-  // --- Curated Emoji Picker ---
-  function initEmojiPicker() {
-    const catsEl = $("emoji-cats");
-    catsEl.innerHTML = "";
-    EMOJI_CATS.forEach((c, i) => {
+  // --- Full Categorized & Searchable Emoji Picker ---
+  const RECENT_EMOJI_KEY = "onlyus.recentEmojis";
+  const EMOJI_TONE_KEY = "onlyus.emojiTone";
+  let recentEmojis = [];
+  let selectedEmojiTone = "";
+  let emojiSearchQuery = "";
+  try {
+    const rawRec = JSON.parse(localStorage.getItem(RECENT_EMOJI_KEY) || "[]");
+    if (Array.isArray(rawRec)) recentEmojis = rawRec.filter((x) => typeof x === "string" && x.length <= 16).slice(0, 36);
+    selectedEmojiTone = localStorage.getItem(EMOJI_TONE_KEY) || "";
+  } catch {}
+
+  function recordRecentEmoji(em) {
+    recentEmojis = [em, ...recentEmojis.filter((x) => x !== em)].slice(0, 36);
+    try { localStorage.setItem(RECENT_EMOJI_KEY, JSON.stringify(recentEmojis)); } catch {}
+  }
+
+  function insertEmojiAtCursor(em) {
+    const start = msgInput.selectionStart ?? msgInput.value.length;
+    const end = msgInput.selectionEnd ?? msgInput.value.length;
+    msgInput.value = msgInput.value.slice(0, start) + em + msgInput.value.slice(end);
+    msgInput.selectionStart = msgInput.selectionEnd = start + em.length;
+    autoResizeInput();
+    updateSendButtonMode();
+    if (activeConvId && !isChatNearBottom(40)) {
+      scrollToBottom(true);
+    }
+    recordRecentEmoji(em);
+    if (activeEmojiCat === "recent" && !emojiSearchQuery) {
+      renderEmojiGrid();
+    }
+    msgInput.focus();
+  }
+
+  function renderEmojiTones() {
+    const wrap = $("emoji-tones");
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    for (const tone of EMOJIS.SKIN_TONES) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "emoji-cat-btn" + (i === activeEmojiCat ? " active" : "");
-      b.textContent = c.icon;
+      b.className = "emoji-tone-btn" + (tone.id === selectedEmojiTone ? " active" : "");
+      b.textContent = tone.swatch;
+      b.title = `Skin tone: ${tone.label}`;
+      b.setAttribute("aria-label", `Skin tone: ${tone.label}`);
       b.addEventListener("click", () => {
-        activeEmojiCat = i;
+        selectedEmojiTone = tone.id;
+        try { localStorage.setItem(EMOJI_TONE_KEY, selectedEmojiTone); } catch {}
+        renderEmojiTones();
+        renderEmojiGrid();
+      });
+      wrap.appendChild(b);
+    }
+  }
+
+  function initEmojiPicker() {
+    const catsEl = $("emoji-cats");
+    if (!catsEl) return;
+    catsEl.innerHTML = "";
+    activeEmojiCat = recentEmojis.length ? "recent" : (EMOJIS.CATEGORIES[0]?.id || "smileys");
+
+    const tabs = [
+      { id: "recent", icon: "🕒", title: "Recently Used" },
+      ...EMOJIS.CATEGORIES.map((c) => ({ id: c.id, icon: c.icon, title: c.title })),
+    ];
+
+    for (const tab of tabs) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "emoji-cat-btn" + (tab.id === activeEmojiCat ? " active" : "");
+      b.dataset.emojiCat = tab.id;
+      b.textContent = tab.icon;
+      b.title = tab.title;
+      b.setAttribute("aria-label", tab.title);
+      b.addEventListener("click", () => {
+        activeEmojiCat = tab.id;
+        emojiSearchQuery = "";
+        const inp = $("emoji-search-input");
+        if (inp) inp.value = "";
+        const clr = $("emoji-search-clear");
+        if (clr) clr.hidden = true;
         renderEmojiGrid();
       });
       catsEl.appendChild(b);
-    });
+    }
+
+    const searchInp = $("emoji-search-input");
+    const searchClr = $("emoji-search-clear");
+    if (searchInp && !searchInp.dataset.wired) {
+      searchInp.dataset.wired = "1";
+      searchInp.addEventListener("input", () => {
+        emojiSearchQuery = searchInp.value.trim();
+        if (searchClr) searchClr.hidden = !emojiSearchQuery;
+        renderEmojiGrid();
+      });
+      searchInp.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          setEmojiOpen(false);
+          msgInput.focus();
+        }
+      });
+    }
+    if (searchClr && !searchClr.dataset.wired) {
+      searchClr.dataset.wired = "1";
+      searchClr.addEventListener("click", () => {
+        emojiSearchQuery = "";
+        if (searchInp) {
+          searchInp.value = "";
+          searchInp.focus();
+        }
+        searchClr.hidden = true;
+        renderEmojiGrid();
+      });
+    }
+
+    renderEmojiTones();
     renderEmojiGrid();
   }
 
   function renderEmojiGrid() {
-    document.querySelectorAll(".emoji-cat-btn").forEach((b, i) => b.classList.toggle("active", i === activeEmojiCat));
     const grid = $("emoji-grid");
+    const titleEl = $("emoji-cat-title");
+    if (!grid) return;
+
+    document.querySelectorAll(".emoji-cat-btn").forEach((b) => {
+      b.classList.toggle("active", !emojiSearchQuery && b.dataset.emojiCat === activeEmojiCat);
+    });
+
+    let list = [];
+    let label = "";
+    let applyTone = true;
+
+    if (emojiSearchQuery) {
+      list = EMOJIS.search(emojiSearchQuery);
+      label = list.length ? `Results (${list.length})` : "No matches";
+    } else if (activeEmojiCat === "recent") {
+      list = recentEmojis;
+      label = "Recently Used";
+      applyTone = false;
+    } else {
+      const cat = EMOJIS.CATEGORIES.find((c) => c.id === activeEmojiCat) || EMOJIS.CATEGORIES[0];
+      list = cat ? cat.items.map((it) => it[0]) : [];
+      label = cat ? cat.title : "Emojis";
+    }
+
+    if (titleEl) titleEl.textContent = label;
     grid.innerHTML = "";
-    for (const em of EMOJI_CATS[activeEmojiCat].list) {
+    grid.scrollTop = 0;
+
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "emoji-empty";
+      empty.textContent = emojiSearchQuery
+        ? `No emojis found for “${emojiSearchQuery}”`
+        : "No recently used emojis yet — pick any category above!";
+      grid.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const rawEm of list) {
+      const em = applyTone ? EMOJIS.applySkinTone(rawEm, selectedEmojiTone) : rawEm;
       const b = document.createElement("button");
       b.type = "button";
       b.className = "emoji-btn";
       b.textContent = em;
-      b.addEventListener("click", () => {
-        const start = msgInput.selectionStart ?? msgInput.value.length;
-        const end = msgInput.selectionEnd ?? msgInput.value.length;
-        msgInput.value = msgInput.value.slice(0, start) + em + msgInput.value.slice(end);
-        msgInput.selectionStart = msgInput.selectionEnd = start + em.length;
-        autoResizeInput();
-        updateSendButtonMode();
-        msgInput.focus();
-      });
-      grid.appendChild(b);
+      b.addEventListener("click", () => insertEmojiAtCursor(em));
+      frag.appendChild(b);
     }
+    grid.appendChild(frag);
   }
 
   function setEmojiOpen(open) {
-    $("emoji-picker").hidden = !open;
+    const picker = $("emoji-picker");
+    if (!picker) return;
+    picker.hidden = !open;
+    if (open) {
+      if (activeEmojiCat === "recent" && !recentEmojis.length && !emojiSearchQuery) {
+        activeEmojiCat = EMOJIS.CATEGORIES[0]?.id || "smileys";
+      }
+      renderEmojiGrid();
+      if (window.innerWidth > 820) {
+        setTimeout(() => {
+          try { $("emoji-search-input")?.focus({ preventScroll: true }); } catch {}
+        }, 30);
+      }
+    }
   }
 
   $("btn-emoji").addEventListener("click", (e) => {
@@ -4916,6 +5056,12 @@
   document.addEventListener("click", (e) => {
     if (!$("emoji-picker").hidden && !e.target.closest("#emoji-picker") && !e.target.closest("#btn-emoji")) {
       setEmojiOpen(false);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("emoji-picker").hidden) {
+      setEmojiOpen(false);
+      msgInput.focus();
     }
   });
 
