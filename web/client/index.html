@@ -1439,6 +1439,7 @@
 
       <label for="ai-preset" data-i18n="aiPreset">Quick Preset</label>
       <div class="ai-preset-row">
+        <button type="button" class="pill preset-btn" data-ai-preset="browser_webgpu">🧠 In-Browser (WebGPU)</button>
         <button type="button" class="pill preset-btn" data-ai-preset="pocketai_local">PocketAI Local</button>
         <button type="button" class="pill preset-btn" data-ai-preset="pocketai_phone">PocketAI Phone</button>
         <button type="button" class="pill preset-btn" data-ai-preset="ollama_local">Ollama</button>
@@ -1447,9 +1448,29 @@
 
       <label for="ai-mode" data-i18n="aiRoute">Connection Mode</label>
       <select id="ai-mode">
+        <option value="browser">🧠 In-Browser Local AI (WebGPU · Auto-download &amp; 100% On-Device)</option>
         <option value="direct" data-i18n="aiRouteDirect">Direct Local (Browser → PocketAI · Zero server plaintext)</option>
         <option value="controller" data-i18n="aiRouteController">Via Controller Proxy (solves HTTPS / iOS mixed-content)</option>
       </select>
+
+      <div id="ai-browser-fields" class="ai-browser-fields">
+        <label for="ai-browser-model">On-Device Model (auto-downloaded &amp; cached once)</label>
+        <select id="ai-browser-model"></select>
+        <div class="ai-browser-card">
+          <div class="ai-browser-status-row">
+            <span id="ai-browser-status-text" class="muted small">Ready to download &amp; start on your GPU.</span>
+            <span id="ai-browser-progress-pct" class="ai-browser-pct"></span>
+          </div>
+          <div id="ai-browser-progress-wrap" class="ai-progress-track" hidden>
+            <div id="ai-browser-progress-fill" class="ai-progress-fill"></div>
+          </div>
+          <div class="ai-browser-actions">
+            <button type="button" id="btn-ai-browser-load" class="btn primary xs-btn">⬇️ Download &amp; Start Now</button>
+            <button type="button" id="btn-ai-browser-clear" class="btn ghost xs-btn">🗑️ Unload / Clear Cache</button>
+          </div>
+        </div>
+        <p class="muted small">Runs 100% on your device’s GPU via WebGPU (WebLLM). Weights are cached locally after the first download; no chat text ever leaves your device.</p>
+      </div>
 
       <div id="ai-direct-fields">
         <label for="ai-url" data-i18n="aiBaseUrl">PocketAI Base URL</label>

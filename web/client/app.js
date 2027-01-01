@@ -7625,24 +7625,94 @@ code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;font-si
     lastAICompletion = "";
   }
 
-  function openAISettingsModal() {
+  function syncAIModeFields() {
+    const mode = $("ai-mode").value;
+    if ($("ai-browser-fields")) $("ai-browser-fields").hidden = mode !== "browser";
+    if ($("ai-direct-fields")) $("ai-direct-fields").hidden = mode !== "direct";
+    const testBtn = $("btn-ai-test");
+    if (testBtn) testBtn.hidden = mode === "browser";
+  }
+
+  function paintBrowserAIStatus(status) {
+    const txtEl = $("ai-browser-status-text");
+    const pctEl = $("ai-browser-progress-pct");
+    const wrapEl = $("ai-browser-progress-wrap");
+    const fillEl = $("ai-browser-progress-fill");
+    const loadBtn = $("btn-ai-browser-load");
+    if (!status) return;
+    const pct = Math.round((status.progress || 0) * 100);
+    if (txtEl) txtEl.textContent = status.text || "";
+    if (pctEl) pctEl.textContent = status.phase === "loading" ? `${pct}%` : (status.phase === "ready" ? "✓ Ready" : "");
+    if (wrapEl) wrapEl.hidden = status.phase !== "loading" && status.phase !== "ready";
+    if (fillEl) fillEl.style.width = `${status.phase === "ready" ? 100 : Math.max(3, pct)}%`;
+    if (loadBtn) {
+      loadBtn.disabled = status.phase === "loading";
+      loadBtn.textContent = status.phase === "loading"
+        ? `⏳ Loading (${pct}%)…`
+        : (status.phase === "ready" ? "✓ Model Running" : "⬇️ Download & Start Now");
+    }
+    // Also mirror live download progress inside chat spark bar if open
+    const sparkBar = $("ai-spark-bar");
+    const sparkStatus = $("ai-spark-status");
+    if (status.phase === "loading" && sparkBar && !sparkBar.hidden && sparkStatus) {
+      sparkStatus.textContent = `🧠 Downloading local AI… ${pct}% (${status.text || ""})`;
+    }
+  }
+
+  AI.subscribeBrowserStatus(paintBrowserAIStatus);
+
+  function populateBrowserModels(selectedId) {
+    const sel = $("ai-browser-model");
+    if (!sel) return;
+    if (!sel.options.length) {
+      for (const m of (AI.BROWSER_MODELS || [])) {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.label;
+        sel.appendChild(opt);
+      }
+    }
+    sel.value = selectedId || AI.DEFAULT_BROWSER_MODEL;
+    if (!sel.value && sel.options.length) sel.selectedIndex = 0;
+  }
+
+  async function openAISettingsModal() {
     const st = AI.loadSettings();
     $("ai-enabled").checked = !!st.enabled;
     $("ai-autosuggest").checked = !!st.autoSuggest;
-    $("ai-mode").value = st.mode || "direct";
+    $("ai-mode").value = st.mode || "browser";
     $("ai-url").value = st.baseUrl || "http://127.0.0.1:8080/v1";
     $("ai-model").value = st.model || AI.DEFAULT_MODEL;
     $("ai-key").value = st.apiKey || "";
-    $("ai-direct-fields").hidden = $("ai-mode").value === "controller";
+    populateBrowserModels(st.browserModel || AI.DEFAULT_BROWSER_MODEL);
+    syncAIModeFields();
+    paintBrowserAIStatus(AI.getBrowserStatus());
     showErr($("ai-test-err"), "");
     showErr($("ai-test-ok"), "");
     $("ai-settings-dialog").showModal();
+
+    if ($("ai-mode").value === "browser" && AI.getBrowserStatus().phase === "idle") {
+      const gpu = await AI.checkWebGPU();
+      if (!gpu.supported) {
+        paintBrowserAIStatus({ phase: "error", progress: 0, text: gpu.reason, modelId: "" });
+      } else {
+        const cached = await AI.isBrowserModelCached($("ai-browser-model").value);
+        paintBrowserAIStatus({
+          phase: "idle",
+          progress: 0,
+          text: cached
+            ? "✓ Cached on this device — click Save or Start to warm up in seconds."
+            : `WebGPU ready (${gpu.hasF16 ? "FP16 fast" : "FP32"}). Enabling will download & cache the model once.`,
+          modelId: "",
+        });
+      }
+    }
   }
 
   $("btn-ai-settings").addEventListener("click", openAISettingsModal);
 
   $("ai-mode").addEventListener("change", () => {
-    $("ai-direct-fields").hidden = $("ai-mode").value === "controller";
+    syncAIModeFields();
   });
 
   document.querySelectorAll("[data-ai-preset]").forEach((btn) => {
@@ -7651,12 +7721,45 @@ code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;font-si
       if (!p) return;
       $("ai-enabled").checked = true;
       $("ai-mode").value = p.mode;
-      if (p.baseUrl) $("ai-url").value = p.baseUrl;
-      if (p.model) $("ai-model").value = p.model;
-      $("ai-direct-fields").hidden = p.mode === "controller";
+      if (p.mode === "browser") {
+        populateBrowserModels(p.model || AI.DEFAULT_BROWSER_MODEL);
+      } else {
+        if (p.baseUrl) $("ai-url").value = p.baseUrl;
+        if (p.model) $("ai-model").value = p.model;
+      }
+      syncAIModeFields();
       showErr($("ai-test-err"), "");
       showErr($("ai-test-ok"), "");
     });
+  });
+
+  $("btn-ai-browser-load")?.addEventListener("click", async () => {
+    const okEl = $("ai-test-ok");
+    const errEl = $("ai-test-err");
+    showErr(okEl, "");
+    showErr(errEl, "");
+    $("ai-enabled").checked = true;
+    const modelId = $("ai-browser-model")?.value || AI.DEFAULT_BROWSER_MODEL;
+    AI.saveSettings({
+      ...AI.loadSettings(),
+      enabled: true,
+      mode: "browser",
+      browserModel: modelId,
+    });
+    paintAIButtons();
+    try {
+      const { modelId: resolved } = await AI.ensureBrowserEngine(modelId);
+      okEl.textContent = `✓ In-Browser AI ready on GPU (${resolved})`;
+      okEl.hidden = false;
+    } catch (err) {
+      showErr(errEl, err.message);
+    }
+  });
+
+  $("btn-ai-browser-clear")?.addEventListener("click", async () => {
+    const modelId = $("ai-browser-model")?.value || AI.DEFAULT_BROWSER_MODEL;
+    await AI.unloadBrowserEngine(true, modelId);
+    showToast("Cleared cached in-browser AI model");
   });
 
   $("btn-ai-test").addEventListener("click", async () => {
@@ -7669,6 +7772,7 @@ code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;font-si
       mode: $("ai-mode").value,
       baseUrl: $("ai-url").value.trim(),
       model: $("ai-model").value.trim() || AI.DEFAULT_MODEL,
+      browserModel: $("ai-browser-model")?.value || AI.DEFAULT_BROWSER_MODEL,
       apiKey: $("ai-key").value.trim(),
     };
     const btn = $("btn-ai-test");
@@ -7698,17 +7802,30 @@ code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;font-si
 
   $("ai-settings-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    AI.saveSettings({
+    const saved = AI.saveSettings({
       enabled: $("ai-enabled").checked,
       autoSuggest: $("ai-autosuggest").checked,
       mode: $("ai-mode").value,
       baseUrl: $("ai-url").value.trim() || "http://127.0.0.1:8080/v1",
       model: $("ai-model").value.trim() || AI.DEFAULT_MODEL,
+      browserModel: $("ai-browser-model")?.value || AI.DEFAULT_BROWSER_MODEL,
       apiKey: $("ai-key").value.trim(),
     });
     paintAIButtons();
     $("ai-settings-dialog").close();
-    showToast("Local AI settings saved ✨");
+
+    // When In-Browser Local AI is enabled, automatically download & start the model right away!
+    if (saved.enabled && saved.mode === "browser") {
+      showToast("Downloading & starting In-Browser AI on your GPU… 🧠");
+      AI.ensureBrowserEngine(saved.browserModel)
+        .then(({ modelId }) => showToast(`In-Browser AI ready ✨ (${modelId.split("-q4")[0]})`))
+        .catch((err) => showToast("In-Browser AI error: " + (err?.message || "WebGPU unavailable")));
+    } else {
+      if (!saved.enabled && AI.getBrowserStatus().phase === "ready") {
+        AI.unloadBrowserEngine(false).catch(() => {});
+      }
+      showToast("Local AI settings saved ✨");
+    }
   });
 
   async function triggerAICompose(forcedMode = "") {
@@ -7737,8 +7854,9 @@ code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;font-si
         selfName: me.nickname,
         peerName: convTitle(conv),
       });
-      const routeTag = res.route === "local" ? "Local" : "Controller";
-      $("ai-spark-status").textContent = `✨ ${res.model || st.model} · ${(res.elapsedMs / 1000).toFixed(1)}s · ${routeTag}`;
+      const routeTag = res.route === "browser" ? "In-Browser GPU" : (res.route === "local" ? "Local" : "Controller");
+      const shortModel = (res.model || (st.mode === "browser" ? st.browserModel : st.model) || "").split("-q4")[0];
+      $("ai-spark-status").textContent = `✨ ${shortModel} · ${(res.elapsedMs / 1000).toFixed(1)}s · ${routeTag}`;
 
       if (mode === "suggest") {
         const sugs = res.suggestions || [];
@@ -7804,8 +7922,11 @@ code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;font-si
     }
     const dlg = $("ai-summary-dialog");
     if (!dlg.open) dlg.showModal();
-    $("ai-summary-meta").innerHTML = `<span class="pill pill-p2p">✨ ${escapeHtml(st.model)}</span>`;
-    $("ai-summary-body").textContent = I18N.t("aiSummarizing");
+      const activeModelLabel = (st.mode === "browser" ? st.browserModel : st.model || AI.DEFAULT_MODEL).split("-q4")[0];
+      $("ai-summary-meta").innerHTML = `<span class="pill pill-p2p">✨ ${escapeHtml(activeModelLabel)}</span>`;
+      $("ai-summary-body").textContent = st.mode === "browser" && AI.getBrowserStatus().phase !== "ready"
+        ? "Loading In-Browser AI model on GPU…"
+        : I18N.t("aiSummarizing");
     showErr($("ai-summary-err"), "");
     lastSummaryText = "";
 
@@ -7822,10 +7943,11 @@ code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;font-si
         peerName: convTitle(conv),
       });
       lastSummaryText = res.text || "";
+      const sumRoute = res.route === "browser" ? "In-Browser GPU" : (res.route === "local" ? "On-Device / Local" : "Controller Local");
       $("ai-summary-meta").innerHTML = `
-        <span class="pill pill-p2p">✨ ${escapeHtml(res.model || st.model)}</span>
+        <span class="pill pill-p2p">✨ ${escapeHtml((res.model || st.model || "").split("-q4")[0])}</span>
         <span class="pill">${(res.elapsedMs / 1000).toFixed(1)}s</span>
-        <span class="pill pill-e2ee">${res.route === "local" ? "On-Device / Local" : "Controller Local"}</span>
+        <span class="pill pill-e2ee">${sumRoute}</span>
       `;
       $("ai-summary-body").textContent = lastSummaryText;
     } catch (err) {

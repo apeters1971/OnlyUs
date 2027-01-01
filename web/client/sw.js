@@ -1,9 +1,11 @@
-const CACHE = "onlyus-static-v24";
+const CACHE = "onlyus-static-v26";
 const ASSETS = [
   "/",
   "/favicon.ico",
   "/apple-touch-icon.png",
   "/static/app.css",
+  "/static/fonts/plus-jakarta-sans-latin-wght-normal.woff2",
+  "/static/fonts/plus-jakarta-sans-latin-ext-wght-normal.woff2",
   "/static/i18n.js",
   "/static/db.js",
   "/static/crypto.js",
