@@ -108,9 +108,9 @@
   <section id="app-view" class="app-shell" hidden>
     <!-- VERTICAL ICON NAV RAIL -->
     <nav id="nav-rail" class="nav-rail" role="tablist" aria-orientation="vertical" aria-label="Main navigation">
-      <div class="nav-rail-brand" title="OnlyUs">
+      <button type="button" id="btn-changelog" class="nav-rail-brand" title="OnlyUs · What's New" aria-label="OnlyUs Changelog">
         <img src="/static/logo.png" alt="OnlyUs" />
-      </div>
+      </button>
 
       <div class="nav-rail-items">
         <button type="button" class="nav-rail-btn active" data-nav-tab="chat" role="tab" aria-selected="true" data-i18n-title="navChat" title="Chat">
@@ -249,7 +249,19 @@
           <button type="button" class="side-tab" data-side-tab="groups" role="tab" aria-selected="false">
             <span data-i18n="filterGroups">Groups</span>
           </button>
+          <button type="button" id="btn-folder-mode" class="side-tab folder-mode-tab" aria-pressed="false" title="Toggle Virtual Folder Mode">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
+            <span>Folders</span>
+          </button>
         </nav>
+
+        <div id="vfolder-bar" class="vfolder-bar" hidden>
+          <span class="vfolder-bar-hint">Drag a chat into a folder</span>
+          <button type="button" id="btn-new-vfolder" class="vfolder-new-btn">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+            <span>New Folder</span>
+          </button>
+        </div>
 
         <div id="chat-list" class="list-pane"></div>
       </div>
@@ -418,7 +430,7 @@
       </div>
 
       <footer class="sidebar-footer">
-        <img src="/static/logo.png" alt="OnlyUs" class="footer-logo" />
+        <img src="/static/logo.png" alt="OnlyUs" class="footer-logo" title="OnlyUs · What's New" style="cursor:pointer" />
         <span class="ws-dot" id="ws-dot"></span>
         <span id="ws-label" class="muted">OnlyUs · E2EE Active</span>
         <button type="button" id="btn-install-footer" class="btn ghost xs-btn install-open install-footer-btn" data-i18n="addApp" title="Add OnlyUs to Home Screen">📲 Add App</button>
@@ -1500,6 +1512,170 @@
         <button type="submit" class="btn primary" data-i18n="save">Save</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- MODAL: ONLYUS CHANGELOG -->
+  <dialog id="changelog-dialog" class="modal modal-wide">
+    <div class="modal-card changelog-card">
+      <div class="modal-head">
+        <div class="changelog-title-row">
+          <img src="/static/logo.png" alt="OnlyUs" class="changelog-logo" />
+          <div>
+            <h3>OnlyUs · What’s New</h3>
+            <p class="muted small">Major milestones and improvements, newest first.</p>
+          </div>
+        </div>
+        <button type="button" class="icon-btn xs" data-close-modal aria-label="Close">✕</button>
+      </div>
+
+      <div class="changelog-list">
+        <article class="changelog-item is-latest">
+          <div class="changelog-meta">
+            <span class="changelog-badge latest">Latest</span>
+            <span class="changelog-tag">Organization</span>
+            <span class="changelog-date">Jan 2027</span>
+          </div>
+          <h4>Virtual Chat Folders &amp; Changelog Popup</h4>
+          <p>Added a toggleable Virtual Folder Mode in the chat sidebar so you can create lightweight folders to organize your conversations. Drag and drop chats directly into folders, pick chats with the in-folder Add Chat dialog, or long-click any chat to move it into a folder at any time. Clicking the OnlyUs logo in the top-left corner now opens this What’s New history.</p>
+        </article>
+
+        <article class="changelog-item">
+          <div class="changelog-meta">
+            <span class="changelog-tag">Groups</span>
+            <span class="changelog-date">Jan 2027</span>
+          </div>
+          <h4>Group Chat Polls (Relay &amp; Direct P2P)</h4>
+          <p>You can now create end-to-end encrypted polls directly inside any group chat with up to ten options, single- or multiple-choice voting, optional anonymous results, animated vote bars, and poll closing for creators and group admins. Polls stay fully private and work over both the encrypted relay and direct peer-to-peer WebRTC connections.</p>
+        </article>
+
+        <article class="changelog-item">
+          <div class="changelog-meta">
+            <span class="changelog-tag">Local AI</span>
+            <span class="changelog-date">Jan 2027</span>
+          </div>
+          <h4>In-Browser WebGPU Local AI &amp; Mobile GPU Reliability</h4>
+          <p>Added on-device AI powered by WebGPU and WebLLM so reply suggestions, draft completions, and encrypted chat summaries run directly on your device’s graphics hardware with zero chat text ever leaving your machine. Model choices are stored independently per device, downloaded model weights are preserved across app updates, and phones gain compact mobile models with automatic low-VRAM and GPU-recovery handling.</p>
+        </article>
+
+        <article class="changelog-item">
+          <div class="changelog-meta">
+            <span class="changelog-tag">Apps &amp; Design</span>
+            <span class="changelog-date">Jan 2027</span>
+          </div>
+          <h4>Plus Jakarta Sans Typography &amp; Native Apple / Android Shells</h4>
+          <p>Refreshed the interface with the self-hosted Plus Jakarta Sans variable font at a cleaner, more comfortable reading scale. Introduced thin native app shells for macOS, iOS, and Android (including direct APK download), streamlined one-tap Android home-screen installation, and fixed desktop window resizing across wide and compact layouts.</p>
+        </article>
+
+        <article class="changelog-item">
+          <div class="changelog-meta">
+            <span class="changelog-tag">Messaging</span>
+            <span class="changelog-date">Dec 2026 – Jan 2027</span>
+          </div>
+          <h4>938-Emoji Picker, Smart Scroll Memory &amp; Bubble Polish</h4>
+          <p>Added a complete 938-emoji picker organized by category with Recently Used history, six skin-tone modifiers, and English/German keyword search. Polished the chat experience with crisper outgoing message bubble differentiation across all five themes, remembered scroll positions per conversation, smooth ease-out auto-scrolling, and slide-in sidebar submenus.</p>
+        </article>
+
+        <article class="changelog-item">
+          <div class="changelog-meta">
+            <span class="changelog-tag">Privacy &amp; Tools</span>
+            <span class="changelog-date">Dec 2026</span>
+          </div>
+          <h4>Friends Location Map, Brave Search, Calendar &amp; Encrypted Backups</h4>
+          <p>Introduced the Friends Location Map with flexible peer-to-peer and controller sharing modes, integrated private Brave Search directly inside the app, and added an iCal Calendar workspace. Strengthened data safety with WebAuthn fingerprint/Face ID unlock and AES-256-GCM encrypted backups to either a local file or your controller.</p>
+        </article>
+
+        <article class="changelog-item">
+          <div class="changelog-meta">
+            <span class="changelog-tag">Media &amp; Channels</span>
+            <span class="changelog-date">Dec 2026</span>
+          </div>
+          <h4>Email Reader, Social Feed, Group Calls &amp; Live Streams</h4>
+          <p>Brought Gmail, Outlook, and native IMAP/SMTP mail into OnlyUs with optional local IndexedDB caching, launched personal Social pages and photo feeds, added peer-to-peer and controller-relayed group audio/video calls, introduced live and scheduled streams, and added view-limited and self-destructing ephemeral media attachments.</p>
+        </article>
+
+        <article class="changelog-item">
+          <div class="changelog-meta">
+            <span class="changelog-tag">Workspace</span>
+            <span class="changelog-date">Dec 2026</span>
+          </div>
+          <h4>24-Hour Status Updates, Navigation Rail &amp; Chat Filters</h4>
+          <p>Added 24-hour ephemeral Status stories supporting text, photos, and videos with encrypted reply previews in chat. Reorganized navigation around the vertical icon rail and introduced All, Unread, Favorites, and Groups filters with starred conversations.</p>
+        </article>
+
+        <article class="changelog-item">
+          <div class="changelog-meta">
+            <span class="changelog-tag">Experience</span>
+            <span class="changelog-date">Dec 2026</span>
+          </div>
+          <h4>Encrypted Link Previews, Live P2P Typing &amp; Colour Models</h4>
+          <p>Added rich encrypted YouTube and OpenGraph link preview cards, live direct peer-to-peer typing character counters, and five switchable colour themes with Very Black as the default look.</p>
+        </article>
+
+        <article class="changelog-item">
+          <div class="changelog-meta">
+            <span class="changelog-tag">Foundation</span>
+            <span class="changelog-date">Dec 2026</span>
+          </div>
+          <h4>OnlyUs Launch: Self-Hosted E2EE Direct P2P Messenger</h4>
+          <p>Built OnlyUs as a single-binary Go and SQLite private messenger with end-to-end encrypted direct and group chats, WebRTC peer-to-peer transport, per-chat P2P-Only mode, per-member delivery and read receipts, voice notes, and local PocketAI integration.</p>
+        </article>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn primary" data-close-modal>Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: CREATE / RENAME VIRTUAL FOLDER -->
+  <dialog id="vfolder-create-dialog" class="modal">
+    <form id="vfolder-create-form" class="modal-card">
+      <div class="modal-head">
+        <h3 id="vfolder-create-title">New Virtual Folder</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+      <p class="muted small">Group chats and contacts virtually on this device. Deleting a folder never deletes any chats.</p>
+      <label for="vfolder-name-input">Folder Name</label>
+      <input id="vfolder-name-input" type="text" maxlength="48" placeholder="e.g. Family, Work, Projects…" required autocomplete="off" />
+      <p id="vfolder-create-err" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
+        <button type="submit" id="vfolder-create-submit" class="btn primary">Create Folder</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: ADD CHATS TO VIRTUAL FOLDER -->
+  <dialog id="vfolder-add-dialog" class="modal">
+    <div class="modal-card vfolder-add-card">
+      <div class="modal-head">
+        <h3 id="vfolder-add-title">Add Chats to Folder</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+      <input id="vfolder-add-search" type="search" placeholder="Filter chats…" autocomplete="off" />
+      <div id="vfolder-add-list" class="vfolder-add-list"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn primary" data-close-modal>Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: MOVE CHAT TO VIRTUAL FOLDER (Long-Click / Long-Press) -->
+  <dialog id="vfolder-move-dialog" class="modal">
+    <div class="modal-card vfolder-move-card">
+      <div class="modal-head">
+        <div>
+          <h3>Move to Folder</h3>
+          <p id="vfolder-move-sub" class="muted small"></p>
+        </div>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+      <div id="vfolder-move-list" class="vfolder-move-list"></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-vfolder-move-new" class="btn ghost">+ New Folder</button>
+        <button type="button" class="btn primary" data-close-modal data-i18n="cancel">Cancel</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- MODAL: CREATE GROUP POLL -->

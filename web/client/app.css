@@ -664,6 +664,7 @@ button, input, textarea, select {
 .nav-rail-brand {
   width: 38px;
   height: 38px;
+  padding: 0;
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -671,6 +672,16 @@ button, input, textarea, select {
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+}
+.nav-rail-brand:hover {
+  border-color: var(--accent);
+  transform: scale(1.05);
+  box-shadow: 0 0 0 3px rgba(124, 92, 255, 0.18);
+}
+.nav-rail-brand:active {
+  transform: scale(0.97);
 }
 .nav-rail-brand img {
   width: 100%;
@@ -7152,6 +7163,434 @@ dialog.modal.modal-wide {
   border-color: #fff;
   color: #fff;
 }
+
+/* ===========================
+   ONLYUS CHANGELOG POPUP
+   =========================== */
+.changelog-card {
+  max-width: 620px;
+  width: min(620px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+.changelog-title-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.changelog-title-row h3 {
+  margin: 0;
+}
+.changelog-title-row p {
+  margin: 2px 0 0;
+}
+.changelog-logo {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.changelog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 12px 0 4px;
+  padding-right: 4px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+}
+.changelog-item {
+  padding: 13px 15px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+}
+.changelog-item.is-latest {
+  border-color: rgba(124, 92, 255, 0.45);
+  background: linear-gradient(180deg, rgba(124, 92, 255, 0.1), var(--bg-soft) 70%);
+}
+.changelog-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.changelog-badge.latest {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+}
+.changelog-tag {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.changelog-date {
+  margin-left: auto;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+.changelog-item h4 {
+  margin: 0 0 5px;
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.changelog-item p {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+/* ===========================
+   VIRTUAL FOLDER MODE
+   =========================== */
+.side-tab.folder-mode-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+.vfolder-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 12px 8px;
+}
+.vfolder-bar-hint {
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: var(--muted);
+  opacity: 0.72;
+}
+.vfolder-new-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.vfolder-new-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.vfolder-section {
+  margin: 2px 0 4px;
+  border-radius: 12px;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+.vfolder-section.is-drop-target {
+  background: rgba(16, 185, 129, 0.08);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.vfolder-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.14s ease;
+}
+.vfolder-row:hover {
+  background: var(--bg-hover);
+}
+.vfolder-chevron {
+  width: 14px;
+  text-align: center;
+  font-size: 0.68rem;
+  color: var(--muted);
+  opacity: 0.65;
+  flex-shrink: 0;
+  transition: transform 0.16s ease;
+}
+.vfolder-section.is-open .vfolder-chevron {
+  transform: rotate(90deg);
+}
+.vfolder-ico {
+  color: var(--muted);
+  opacity: 0.68;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}
+.vfolder-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.82rem;
+  font-weight: 400;
+  letter-spacing: 0.015em;
+  color: var(--muted);
+  opacity: 0.78;
+}
+.vfolder-count {
+  font-size: 0.68rem;
+  font-weight: 400;
+  color: var(--muted);
+  opacity: 0.6;
+  padding: 0 5px;
+  flex-shrink: 0;
+}
+.vfolder-unread-dot {
+  font-size: 0.65rem;
+  font-weight: 700;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.vfolder-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.vfolder-row:hover .vfolder-row-actions,
+.vfolder-row:focus-within .vfolder-row-actions {
+  opacity: 1;
+}
+@media (hover: none) {
+  .vfolder-row-actions {
+    opacity: 0.85;
+  }
+}
+.vfolder-act-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 2px 5px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vfolder-act-btn:hover {
+  background: var(--bg-soft);
+  color: var(--text);
+}
+.vfolder-act-btn.danger:hover {
+  color: #ef4444;
+}
+
+.vfolder-children {
+  margin: 2px 0 4px 16px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.vfolder-empty-drop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px dashed var(--border);
+  font-size: 0.74rem;
+  font-weight: 400;
+  color: var(--muted);
+  opacity: 0.72;
+}
+.vfolder-add-inline {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  align-self: flex-start;
+  opacity: 0.78;
+  transition: color 0.14s ease, opacity 0.14s ease, background 0.14s ease;
+}
+.vfolder-add-inline:hover {
+  color: var(--accent);
+  opacity: 1;
+  background: var(--bg-hover);
+}
+
+.vfolder-unfiled-zone {
+  margin-top: 6px;
+  padding-top: 4px;
+  border-radius: 12px;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+.vfolder-unfiled-zone.is-drop-target {
+  background: rgba(16, 185, 129, 0.06);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.vfolder-unfiled-label {
+  padding: 6px 10px 4px;
+  font-size: 0.7rem;
+  font-weight: 400;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+  opacity: 0.62;
+}
+
+.conv-item.is-dragging {
+  opacity: 0.45;
+}
+.conv-unfile-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, color 0.14s ease;
+}
+.conv-item:hover .conv-unfile-btn,
+.conv-item:focus-within .conv-unfile-btn {
+  opacity: 0.75;
+}
+.conv-unfile-btn:hover {
+  opacity: 1;
+  color: #ef4444;
+}
+@media (hover: none) {
+  .conv-unfile-btn {
+    opacity: 0.65;
+  }
+}
+
+.vfolder-add-card,
+.vfolder-move-card {
+  width: min(440px, 92vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+}
+.vfolder-add-list,
+.vfolder-move-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 4px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.vfolder-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.vfolder-pick-row:hover {
+  border-color: var(--accent);
+}
+.vfolder-pick-row input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+.vfolder-pick-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.vfolder-pick-info strong {
+  font-size: 0.86rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vfolder-pick-info span {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.vfolder-move-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.vfolder-move-opt:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+.vfolder-move-opt.is-current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.vfolder-move-opt-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.88rem;
+  font-weight: 400;
+  color: var(--text);
+}
+.vfolder-move-opt-count {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+
 
 
 

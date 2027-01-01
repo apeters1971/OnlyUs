@@ -299,6 +299,17 @@
     });
   });
 
+  // --- OnlyUs Changelog Popup (top-left brand icon & footer logo) ---
+  function openChangelogModal() {
+    const dlg = $("changelog-dialog");
+    if (!dlg) return;
+    if (!dlg.open) dlg.showModal();
+    const list = dlg.querySelector(".changelog-list");
+    if (list) list.scrollTop = 0;
+  }
+  $("btn-changelog")?.addEventListener("click", openChangelogModal);
+  document.querySelector(".footer-logo")?.addEventListener("click", openChangelogModal);
+
   // --- PWA Install ---
   function initPWA() {
     if ("serviceWorker" in navigator) {
@@ -965,6 +976,7 @@
     $("auth-view").hidden = true;
     $("app-view").hidden = false;
     loadFavoriteConvs();
+    loadVirtualFolders();
     setNavTab("chat");
     paintMe();
     renderSidebar();
@@ -1849,6 +1861,430 @@
     if (activeConvId) toggleFavoriteConv(activeConvId);
   });
 
+  // --- Virtual Folder Mode (stored privately per user on device) ---
+  let virtualFolderMode = false;
+  let virtualFolders = []; // [{ id, name, collapsed, convIds: [] }]
+  let draggingConvId = "";
+  let editingFolderId = "";
+  let pendingMoveConvIdOnCreate = "";
+  let activeAddFolderId = "";
+  let activeMoveConvId = "";
+
+  function vfolderStorageKey() {
+    return `onlyus:vfolders:${me?.id || "anon"}`;
+  }
+
+  function loadVirtualFolders() {
+    virtualFolderMode = false;
+    virtualFolders = [];
+    try {
+      const raw = localStorage.getItem(vfolderStorageKey());
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        virtualFolderMode = !!parsed.enabled;
+        if (Array.isArray(parsed.folders)) {
+          virtualFolders = parsed.folders
+            .filter((f) => f && typeof f.id === "string" && typeof f.name === "string")
+            .map((f) => ({
+              id: f.id,
+              name: f.name.trim() || "Folder",
+              collapsed: !!f.collapsed,
+              convIds: Array.isArray(f.convIds) ? Array.from(new Set(f.convIds.filter((x) => typeof x === "string" && x))) : [],
+            }));
+        }
+      }
+    } catch {}
+    paintFolderModeUI();
+  }
+
+  function saveVirtualFolders() {
+    try {
+      localStorage.setItem(vfolderStorageKey(), JSON.stringify({
+        enabled: virtualFolderMode,
+        folders: virtualFolders,
+      }));
+    } catch {}
+  }
+
+  function paintFolderModeUI() {
+    const btn = $("btn-folder-mode");
+    if (btn) {
+      btn.classList.toggle("active", virtualFolderMode);
+      btn.setAttribute("aria-pressed", String(virtualFolderMode));
+    }
+    const bar = $("vfolder-bar");
+    if (bar) {
+      bar.hidden = !virtualFolderMode;
+    }
+  }
+
+  function folderForConv(convId) {
+    if (!convId) return null;
+    return virtualFolders.find((f) => f.convIds.includes(convId)) || null;
+  }
+
+  function moveConvToFolder(convId, folderId, notify = true) {
+    if (!convId) return;
+    for (const f of virtualFolders) {
+      f.convIds = f.convIds.filter((id) => id !== convId);
+    }
+    let targetFolder = null;
+    if (folderId) {
+      targetFolder = virtualFolders.find((f) => f.id === folderId) || null;
+      if (targetFolder) {
+        targetFolder.convIds.push(convId);
+        targetFolder.collapsed = false;
+      }
+    }
+    saveVirtualFolders();
+    paintFolderModeUI();
+    renderSidebar();
+    if (notify) {
+      const conv = conversations.find((c) => c.id === convId);
+      const cname = conv ? convTitle(conv) : "Chat";
+      if (targetFolder) {
+        showToast(`Moved "${cname}" to ${targetFolder.name}`);
+      } else {
+        showToast(`Removed "${cname}" from folder`);
+      }
+    }
+  }
+
+  function createVirtualFolder(name) {
+    const clean = String(name || "").trim();
+    if (!clean) return null;
+    const folder = {
+      id: "vf-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
+      name: clean,
+      collapsed: false,
+      convIds: [],
+    };
+    virtualFolders.push(folder);
+    virtualFolderMode = true;
+    saveVirtualFolders();
+    paintFolderModeUI();
+    renderSidebar();
+    return folder;
+  }
+
+  function openCreateOrRenameFolderModal(folder = null, moveConvAfterCreate = "") {
+    editingFolderId = folder ? folder.id : "";
+    pendingMoveConvIdOnCreate = moveConvAfterCreate || "";
+    $("vfolder-create-title").textContent = folder ? "Rename Virtual Folder" : "New Virtual Folder";
+    $("vfolder-create-submit").textContent = folder ? "Save Name" : "Create Folder";
+    $("vfolder-name-input").value = folder ? folder.name : "";
+    $("vfolder-create-err").hidden = true;
+    $("vfolder-create-dialog").showModal();
+    $("vfolder-name-input").focus();
+    if (folder) $("vfolder-name-input").select();
+  }
+
+  function renderAddChatsToFolderList() {
+    const listEl = $("vfolder-add-list");
+    const folder = virtualFolders.find((f) => f.id === activeAddFolderId);
+    if (!listEl || !folder) return;
+    const q = ($("vfolder-add-search")?.value || "").trim().toLowerCase();
+    listEl.innerHTML = "";
+    const matching = conversations.filter((c) => {
+      if (!q) return true;
+      const title = convTitle(c).toLowerCase();
+      const handle = (c.peer?.handle || "").toLowerCase();
+      return title.includes(q) || handle.includes(q);
+    });
+    if (!matching.length) {
+      listEl.innerHTML = `<div class="list-empty">No matching chats.</div>`;
+      return;
+    }
+    for (const c of matching) {
+      const inThis = folder.convIds.includes(c.id);
+      const otherFolder = !inThis ? folderForConv(c.id) : null;
+      const row = document.createElement("label");
+      row.className = "vfolder-pick-row";
+      row.innerHTML = `
+        <input type="checkbox" ${inThis ? "checked" : ""} />
+        <div class="avatar sm"></div>
+        <div class="vfolder-pick-info">
+          <strong>${escapeHtml(convTitle(c))}</strong>
+          <span>${isGroupConv(c) ? `Group · ${(c.members || []).length} members` : "@" + escapeHtml(c.peer?.handle || "")}${otherFolder ? ` · currently in ${escapeHtml(otherFolder.name)}` : ""}</span>
+        </div>
+      `;
+      renderConvAvatar(row.querySelector(".avatar"), c, false);
+      const cb = row.querySelector("input");
+      cb.addEventListener("change", () => {
+        if (cb.checked) {
+          moveConvToFolder(c.id, folder.id, false);
+        } else {
+          folder.convIds = folder.convIds.filter((id) => id !== c.id);
+          saveVirtualFolders();
+          renderSidebar();
+        }
+        renderAddChatsToFolderList();
+      });
+      listEl.appendChild(row);
+    }
+  }
+
+  function openAddChatsToFolderModal(folderId) {
+    const folder = virtualFolders.find((f) => f.id === folderId);
+    if (!folder) return;
+    activeAddFolderId = folder.id;
+    $("vfolder-add-title").textContent = `Add Chats to “${folder.name}”`;
+    if ($("vfolder-add-search")) $("vfolder-add-search").value = "";
+    renderAddChatsToFolderList();
+    $("vfolder-add-dialog").showModal();
+  }
+
+  function openMoveToFolderModal(convId) {
+    const conv = conversations.find((c) => c.id === convId);
+    if (!conv) return;
+    activeMoveConvId = convId;
+    const curFolder = folderForConv(convId);
+    $("vfolder-move-sub").textContent = `Choose a virtual folder for “${convTitle(conv)}”`;
+    const listEl = $("vfolder-move-list");
+    listEl.innerHTML = "";
+
+    const folderSvg = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>`;
+
+    if (!virtualFolders.length) {
+      const empty = document.createElement("div");
+      empty.className = "list-empty";
+      empty.textContent = "No virtual folders yet. Create one below to organize your chats.";
+      listEl.appendChild(empty);
+    } else {
+      for (const f of virtualFolders) {
+        const isCurrent = curFolder?.id === f.id;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "vfolder-move-opt" + (isCurrent ? " is-current" : "");
+        const count = f.convIds.filter((id) => conversations.some((x) => x.id === id)).length;
+        btn.innerHTML = `
+          <span class="vfolder-ico">${folderSvg}</span>
+          <span class="vfolder-move-opt-name">${escapeHtml(f.name)}</span>
+          <span class="vfolder-move-opt-count">${isCurrent ? "✓ Current" : `${count}`}</span>
+        `;
+        btn.addEventListener("click", () => {
+          virtualFolderMode = true;
+          moveConvToFolder(convId, f.id, true);
+          $("vfolder-move-dialog").close();
+        });
+        listEl.appendChild(btn);
+      }
+    }
+
+    if (curFolder) {
+      const unfileBtn = document.createElement("button");
+      unfileBtn.type = "button";
+      unfileBtn.className = "vfolder-move-opt";
+      unfileBtn.innerHTML = `
+        <span class="vfolder-ico">↩</span>
+        <span class="vfolder-move-opt-name">Remove from “${escapeHtml(curFolder.name)}” (Unfiled)</span>
+      `;
+      unfileBtn.addEventListener("click", () => {
+        moveConvToFolder(convId, "", true);
+        $("vfolder-move-dialog").close();
+      });
+      listEl.appendChild(unfileBtn);
+    }
+
+    $("vfolder-move-dialog").showModal();
+  }
+
+  $("btn-folder-mode")?.addEventListener("click", () => {
+    virtualFolderMode = !virtualFolderMode;
+    saveVirtualFolders();
+    paintFolderModeUI();
+    renderSidebar();
+  });
+
+  $("btn-new-vfolder")?.addEventListener("click", () => {
+    openCreateOrRenameFolderModal(null, "");
+  });
+
+  $("btn-vfolder-move-new")?.addEventListener("click", () => {
+    const cid = activeMoveConvId;
+    $("vfolder-move-dialog").close();
+    openCreateOrRenameFolderModal(null, cid);
+  });
+
+  $("vfolder-add-search")?.addEventListener("input", () => {
+    renderAddChatsToFolderList();
+  });
+
+  $("vfolder-create-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const errEl = $("vfolder-create-err");
+    errEl.hidden = true;
+    const name = $("vfolder-name-input").value.trim();
+    if (!name) {
+      errEl.textContent = "Please enter a folder name.";
+      errEl.hidden = false;
+      return;
+    }
+    if (editingFolderId) {
+      const f = virtualFolders.find((x) => x.id === editingFolderId);
+      if (f) {
+        f.name = name;
+        saveVirtualFolders();
+        renderSidebar();
+      }
+      $("vfolder-create-dialog").close();
+    } else {
+      const created = createVirtualFolder(name);
+      $("vfolder-create-dialog").close();
+      if (created && pendingMoveConvIdOnCreate) {
+        moveConvToFolder(pendingMoveConvIdOnCreate, created.id, true);
+      }
+    }
+    editingFolderId = "";
+    pendingMoveConvIdOnCreate = "";
+  });
+
+  function attachChatLongPress(row, convId) {
+    let lpTimer = null;
+    let startX = 0;
+    let startY = 0;
+    let lpTriggered = false;
+
+    const cancel = () => {
+      if (lpTimer) {
+        clearTimeout(lpTimer);
+        lpTimer = null;
+      }
+    };
+
+    row.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (e.target.closest("button")) return;
+      lpTriggered = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      cancel();
+      lpTimer = setTimeout(() => {
+        lpTimer = null;
+        lpTriggered = true;
+        row.dataset.lpSkip = String(Date.now());
+        try { navigator.vibrate?.(12); } catch {}
+        openMoveToFolderModal(convId);
+      }, 480);
+    });
+
+    row.addEventListener("pointermove", (e) => {
+      if (!lpTimer) return;
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) {
+        cancel();
+      }
+    });
+    row.addEventListener("pointerup", cancel);
+    row.addEventListener("pointercancel", cancel);
+    row.addEventListener("pointerleave", cancel);
+    row.addEventListener("dragstart", cancel);
+
+    row.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      cancel();
+      if (!lpTriggered) {
+        openMoveToFolderModal(convId);
+      }
+    });
+  }
+
+  function buildConvItemEl(c, opts = {}) {
+    const grp = isGroupConv(c);
+    const p = c.peer || { id: c.id, nickname: c.title || "Group" };
+    const starred = isFavoriteConv(c.id);
+    const row = document.createElement("div");
+    row.setAttribute("role", "button");
+    row.tabIndex = 0;
+    row.className = "conv-item" + (c.id === activeConvId ? " active" : "");
+    row.dataset.convId = c.id;
+    const typingPreview = formatTypingSummary(c.id, true);
+    const isTyping = typingPreview.length > 0;
+    let prev = "";
+    if (isTyping) {
+      prev = typingPreview;
+    } else if (c.lastMessage) {
+      const senderPrefix = grp && c.lastMessage.senderId !== me?.id
+        ? (lookupPerson(c, c.lastMessage.senderId).nickname + ": ")
+        : "";
+      prev = senderPrefix + previewText(c.lastMessage);
+    } else if (grp) {
+      prev = `${(c.members || []).length} ${I18N.t("membersCount")}`;
+    } else {
+      prev = p.bio || "@" + p.handle;
+    }
+    const tpBadge = c.p2pOnly ? "🛡️ " : (c.lastMessage?.transport === "p2p" ? "⚡ " : "");
+    const starLabel = starred ? I18N.t("unstarChat") : I18N.t("starChat");
+    row.innerHTML = `
+      <div class="avatar md"></div>
+      <div class="conv-body">
+        <div class="conv-top">
+          <div class="conv-title-wrap">
+            <span class="conv-name">${escapeHtml(convTitle(c))}</span>
+            ${grp ? `<span class="group-tag">${(c.members || []).length}</span>` : ""}
+            ${!grp && p.isDemo ? '<span class="demo-tag">Demo</span>' : ""}
+            ${c.p2pOnly ? '<span class="p2ponly-tag">P2P</span>' : ""}
+          </div>
+          <span class="conv-time">${fmtClock(c.lastMessage?.createdAt || c.updatedAt)}</span>
+        </div>
+        <div class="conv-bottom">
+          <span class="conv-preview ${isTyping ? "typing" : ""}">${isTyping ? escapeHtml(prev) : escapeHtml(tpBadge + prev)}</span>
+          <span class="conv-bottom-right">
+            ${opts.folderId ? `<button type="button" class="conv-unfile-btn" title="Remove from folder" aria-label="Remove from folder">✕</button>` : ""}
+            <button type="button" class="conv-star-btn ${starred ? "starred" : ""}" aria-label="${escapeHtml(starLabel)}" aria-pressed="${starred}" title="${escapeHtml(starLabel)}">${starred ? "★" : "☆"}</button>
+            ${c.unreadCount > 0 ? `<span class="badge">${c.unreadCount}</span>` : ""}
+          </span>
+        </div>
+      </div>`;
+    renderConvAvatar(row.querySelector(".avatar"), c, true);
+    const starBtn = row.querySelector(".conv-star-btn");
+    starBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleFavoriteConv(c.id);
+    });
+    const unfileBtn = row.querySelector(".conv-unfile-btn");
+    if (unfileBtn) {
+      unfileBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        moveConvToFolder(c.id, "", true);
+      });
+    }
+
+    if (opts.draggable) {
+      row.draggable = true;
+      row.addEventListener("dragstart", (e) => {
+        draggingConvId = c.id;
+        row.classList.add("is-dragging");
+        try {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", c.id);
+        } catch {}
+      });
+      row.addEventListener("dragend", () => {
+        draggingConvId = "";
+        row.classList.remove("is-dragging");
+        document.querySelectorAll(".is-drop-target").forEach((el) => el.classList.remove("is-drop-target"));
+      });
+    }
+
+    attachChatLongPress(row, c.id);
+
+    row.addEventListener("click", () => {
+      const skippedAt = Number(row.dataset.lpSkip || 0);
+      if (skippedAt && Date.now() - skippedAt < 700) {
+        row.dataset.lpSkip = "";
+        return;
+      }
+      openConversation(c.id);
+    });
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openConversation(c.id);
+      }
+    });
+    return row;
+  }
+
   // --- Sidebar Rendering ---
   function previewText(msg) {
     if (!msg) return "";
@@ -1897,65 +2333,161 @@
       return title.includes(q) || handle.includes(q) || memberMatch || previewText(c.lastMessage).toLowerCase().includes(q);
     });
 
-    for (const c of filteredConvs) {
-      const grp = isGroupConv(c);
-      const p = c.peer || { id: c.id, nickname: c.title || "Group" };
-      const starred = isFavoriteConv(c.id);
-      const row = document.createElement("div");
-      row.setAttribute("role", "button");
-      row.tabIndex = 0;
-      row.className = "conv-item" + (c.id === activeConvId ? " active" : "");
-      const typingPreview = formatTypingSummary(c.id, true);
-      const isTyping = typingPreview.length > 0;
-      let prev = "";
-      if (isTyping) {
-        prev = typingPreview;
-      } else if (c.lastMessage) {
-        const senderPrefix = grp && c.lastMessage.senderId !== me?.id
-          ? (lookupPerson(c, c.lastMessage.senderId).nickname + ": ")
-          : "";
-        prev = senderPrefix + previewText(c.lastMessage);
-      } else if (grp) {
-        prev = `${(c.members || []).length} ${I18N.t("membersCount")}`;
-      } else {
-        prev = p.bio || "@" + p.handle;
-      }
-      const tpBadge = c.p2pOnly ? "🛡️ " : (c.lastMessage?.transport === "p2p" ? "⚡ " : "");
-      const starLabel = starred ? I18N.t("unstarChat") : I18N.t("starChat");
-      row.innerHTML = `
-        <div class="avatar md"></div>
-        <div class="conv-body">
-          <div class="conv-top">
-            <div class="conv-title-wrap">
-              <span class="conv-name">${escapeHtml(convTitle(c))}</span>
-              ${grp ? `<span class="group-tag">${(c.members || []).length}</span>` : ""}
-              ${!grp && p.isDemo ? '<span class="demo-tag">Demo</span>' : ""}
-              ${c.p2pOnly ? '<span class="p2ponly-tag">P2P</span>' : ""}
-            </div>
-            <span class="conv-time">${fmtClock(c.lastMessage?.createdAt || c.updatedAt)}</span>
-          </div>
-          <div class="conv-bottom">
-            <span class="conv-preview ${isTyping ? "typing" : ""}">${isTyping ? escapeHtml(prev) : escapeHtml(tpBadge + prev)}</span>
-            <span class="conv-bottom-right">
-              <button type="button" class="conv-star-btn ${starred ? "starred" : ""}" aria-label="${escapeHtml(starLabel)}" aria-pressed="${starred}" title="${escapeHtml(starLabel)}">${starred ? "★" : "☆"}</button>
-              ${c.unreadCount > 0 ? `<span class="badge">${c.unreadCount}</span>` : ""}
-            </span>
-          </div>
-        </div>`;
-      renderConvAvatar(row.querySelector(".avatar"), c, true);
-      const starBtn = row.querySelector(".conv-star-btn");
-      starBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        toggleFavoriteConv(c.id);
-      });
-      row.addEventListener("click", () => openConversation(c.id));
-      row.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
+    paintFolderModeUI();
+
+    if (virtualFolderMode && !q) {
+      const byId = new Map(filteredConvs.map((c) => [c.id, c]));
+      const filedIds = new Set();
+      const folderSvg = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>`;
+
+      for (const folder of virtualFolders) {
+        const folderConvs = [];
+        for (const cid of folder.convIds) {
+          const found = byId.get(cid);
+          if (found) {
+            folderConvs.push(found);
+            filedIds.add(cid);
+          }
+        }
+        const folderUnread = folderConvs.reduce((s, c) => s + (c.unreadCount || 0), 0);
+
+        const sec = document.createElement("div");
+        sec.className = "vfolder-section" + (folder.collapsed ? "" : " is-open");
+
+        const hdr = document.createElement("div");
+        hdr.className = "vfolder-row";
+        hdr.setAttribute("role", "button");
+        hdr.tabIndex = 0;
+        hdr.innerHTML = `
+          <span class="vfolder-chevron">▸</span>
+          <span class="vfolder-ico">${folderSvg}</span>
+          <span class="vfolder-name">${escapeHtml(folder.name)}</span>
+          <span class="vfolder-count">${folderConvs.length}</span>
+          ${folder.collapsed && folderUnread > 0 ? `<span class="vfolder-unread-dot">${folderUnread > 99 ? "99+" : folderUnread}</span>` : ""}
+          <span class="vfolder-row-actions">
+            <button type="button" class="vfolder-act-btn" data-vf-add title="Add chat to folder">+ Add</button>
+            <button type="button" class="vfolder-act-btn" data-vf-rename title="Rename folder">✎</button>
+            <button type="button" class="vfolder-act-btn danger" data-vf-del title="Delete folder">✕</button>
+          </span>
+        `;
+
+        hdr.addEventListener("click", (e) => {
+          if (e.target.closest("button")) return;
+          folder.collapsed = !folder.collapsed;
+          saveVirtualFolders();
+          renderSidebar();
+        });
+        hdr.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            folder.collapsed = !folder.collapsed;
+            saveVirtualFolders();
+            renderSidebar();
+          }
+        });
+        hdr.querySelector("[data-vf-add]").addEventListener("click", (e) => {
+          e.stopPropagation();
+          openAddChatsToFolderModal(folder.id);
+        });
+        hdr.querySelector("[data-vf-rename]").addEventListener("click", (e) => {
+          e.stopPropagation();
+          openCreateOrRenameFolderModal(folder, "");
+        });
+        hdr.querySelector("[data-vf-del]").addEventListener("click", (e) => {
+          e.stopPropagation();
+          virtualFolders = virtualFolders.filter((x) => x.id !== folder.id);
+          saveVirtualFolders();
+          renderSidebar();
+          showToast(`Removed folder “${folder.name}”`);
+        });
+
+        // Drag-and-drop onto folder header or body
+        sec.addEventListener("dragover", (e) => {
           e.preventDefault();
-          openConversation(c.id);
+          try { e.dataTransfer.dropEffect = "move"; } catch {}
+          sec.classList.add("is-drop-target");
+        });
+        sec.addEventListener("dragleave", (e) => {
+          if (!sec.contains(e.relatedTarget)) {
+            sec.classList.remove("is-drop-target");
+          }
+        });
+        sec.addEventListener("drop", (e) => {
+          e.preventDefault();
+          sec.classList.remove("is-drop-target");
+          const cid = draggingConvId || (e.dataTransfer ? e.dataTransfer.getData("text/plain") : "");
+          if (cid) moveConvToFolder(cid, folder.id, true);
+        });
+
+        sec.appendChild(hdr);
+
+        if (!folder.collapsed) {
+          const body = document.createElement("div");
+          body.className = "vfolder-children";
+          if (!folderConvs.length) {
+            const emptyDrop = document.createElement("div");
+            emptyDrop.className = "vfolder-empty-drop";
+            emptyDrop.innerHTML = `<span>Drop a chat here</span>`;
+            const addBtn = document.createElement("button");
+            addBtn.type = "button";
+            addBtn.className = "vfolder-add-inline";
+            addBtn.textContent = "+ Add chat";
+            addBtn.addEventListener("click", () => openAddChatsToFolderModal(folder.id));
+            emptyDrop.appendChild(addBtn);
+            body.appendChild(emptyDrop);
+          } else {
+            for (const c of folderConvs) {
+              body.appendChild(buildConvItemEl(c, { draggable: true, folderId: folder.id }));
+            }
+            const addMore = document.createElement("button");
+            addMore.type = "button";
+            addMore.className = "vfolder-add-inline";
+            addMore.textContent = "+ Add chat";
+            addMore.addEventListener("click", () => openAddChatsToFolderModal(folder.id));
+            body.appendChild(addMore);
+          }
+          sec.appendChild(body);
+        }
+
+        chatList.appendChild(sec);
+      }
+
+      // Unfiled chats below folders (also a drop zone to remove a chat from a folder)
+      const unfiledConvs = filteredConvs.filter((c) => !filedIds.has(c.id));
+      const unfiledZone = document.createElement("div");
+      unfiledZone.className = "vfolder-unfiled-zone";
+      if (virtualFolders.length > 0) {
+        const lbl = document.createElement("div");
+        lbl.className = "vfolder-unfiled-label";
+        lbl.textContent = unfiledConvs.length ? "Other Chats" : "Drop here to remove from folder";
+        unfiledZone.appendChild(lbl);
+      }
+      for (const c of unfiledConvs) {
+        unfiledZone.appendChild(buildConvItemEl(c, { draggable: true }));
+      }
+      unfiledZone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        try { e.dataTransfer.dropEffect = "move"; } catch {}
+        unfiledZone.classList.add("is-drop-target");
+      });
+      unfiledZone.addEventListener("dragleave", (e) => {
+        if (!unfiledZone.contains(e.relatedTarget)) {
+          unfiledZone.classList.remove("is-drop-target");
         }
       });
-      chatList.appendChild(row);
+      unfiledZone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        unfiledZone.classList.remove("is-drop-target");
+        const cid = draggingConvId || (e.dataTransfer ? e.dataTransfer.getData("text/plain") : "");
+        if (cid && folderForConv(cid)) {
+          moveConvToFolder(cid, "", true);
+        }
+      });
+      chatList.appendChild(unfiledZone);
+    } else {
+      for (const c of filteredConvs) {
+        chatList.appendChild(buildConvItemEl(c, { draggable: false }));
+      }
     }
 
     // In "All" view (or when searching), also list contacts that don't have an existing DM yet so new DMs stay 1 click away!
@@ -2001,7 +2533,7 @@
       }
     }
 
-    if (!filteredConvs.length && !shownContacts.length) {
+    if (!filteredConvs.length && !shownContacts.length && !(virtualFolderMode && virtualFolders.length > 0 && !q)) {
       const emptyKey = sideTab === "unread"
         ? "noUnreadChats"
         : sideTab === "favorites"
@@ -2013,10 +2545,10 @@
     }
   }
 
-  document.querySelectorAll(".side-tab").forEach((btn) => {
+  document.querySelectorAll(".side-tab[data-side-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       sideTab = btn.dataset.sideTab || "all";
-      document.querySelectorAll(".side-tab").forEach((b) => {
+      document.querySelectorAll(".side-tab[data-side-tab]").forEach((b) => {
         const on = b.dataset.sideTab === sideTab;
         b.classList.toggle("active", on);
         b.setAttribute("aria-selected", String(on));
