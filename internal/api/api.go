@@ -156,6 +156,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/calendars", s.handleListCalendars)
 	mux.HandleFunc("POST /api/calendars", s.handleCreateCalendar)
 	mux.HandleFunc("GET /api/calendars/events", s.handleListAllCalendarEvents)
+	mux.HandleFunc("POST /api/calendars/events", s.handleAddCalendarEvents)
 	mux.HandleFunc("GET /api/calendars/{id}/events", s.handleListCalendarEvents)
 	mux.HandleFunc("DELETE /api/calendars/{id}", s.handleDeleteCalendar)
 	mux.HandleFunc("GET /api/locations", s.handleListLocations)
@@ -868,7 +869,21 @@ func (s *Server) handleClosePoll(w http.ResponseWriter, r *http.Request) {
 	}
 	convID := r.PathValue("id")
 	msgID := r.PathValue("msgId")
-	msg, err := s.Store.ClosePoll(convID, msgID, u.ID)
+	var in struct {
+		FinalOptions []int  `json:"finalOptions"`
+		Comment      string `json:"comment"`
+		CommentCT    string `json:"commentCt"`
+		CommentIV    string `json:"commentIv"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = readJSON(r, &in)
+	}
+	msg, err := s.Store.ClosePollWithResult(convID, msgID, u.ID, store.ClosePollInput{
+		FinalOptions: in.FinalOptions,
+		Comment:      in.Comment,
+		CommentCT:    in.CommentCT,
+		CommentIV:    in.CommentIV,
+	})
 	if err != nil {
 		writeStoreError(w, err)
 		return

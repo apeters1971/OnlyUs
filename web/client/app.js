@@ -603,7 +603,21 @@
     if (msg.mediaGone) return { kind: msg.kind || "file", text: "", gone: true };
     if (!msg.e2ee) return { kind: msg.kind || "text", text: msg.ciphertext || "" };
     const cached = decryptedCache.get(`${msg.id}|${msg.iv}|${msg.ciphertext?.slice(0, 16)}`);
-    if (cached) return cached;
+    if (cached) {
+      if (msg.pollCloseCommentCt && msg.pollCloseCommentIv && !msg._pollCloseComment) {
+        try {
+          const conv = typeof convOrPubJwk === "string" ? null : (convOrPubJwk || conversations.find((c) => c.id === msg.conversationId));
+          const k = typeof convOrPubJwk === "string"
+            ? (myPrivKey && convOrPubJwk ? await CRYPTO.deriveConversationKey(myPrivKey, convOrPubJwk, msg.conversationId) : null)
+            : await getConversationKey(conv);
+          if (k) {
+            const cObj = await CRYPTO.decryptJSON(k, msg.conversationId, msg.pollCloseCommentIv, msg.pollCloseCommentCt);
+            msg._pollCloseComment = typeof cObj === "string" ? cObj : String(cObj?.comment || "");
+          }
+        } catch {}
+      }
+      return cached;
+    }
     try {
       let key = null;
       if (typeof convOrPubJwk === "string") {
@@ -617,6 +631,12 @@
       }
       const payload = await CRYPTO.decryptJSON(key, msg.conversationId, msg.iv, msg.ciphertext);
       decryptedCache.set(`${msg.id}|${msg.iv}|${msg.ciphertext?.slice(0, 16)}`, payload);
+      if (msg.pollCloseCommentCt && msg.pollCloseCommentIv && !msg._pollCloseComment) {
+        try {
+          const cObj = await CRYPTO.decryptJSON(key, msg.conversationId, msg.pollCloseCommentIv, msg.pollCloseCommentCt);
+          msg._pollCloseComment = typeof cObj === "string" ? cObj : String(cObj?.comment || "");
+        } catch {}
+      }
       return payload;
     } catch {
       return { kind: msg.kind || "text", text: "🔒 [Unable to decrypt with current key]" };
@@ -1788,6 +1808,9 @@
       const canClose = peerId === target.senderId || (conv && isGroupAdmin(conv, peerId));
       if (canClose) {
         target.pollClosed = true;
+        target.pollClosedBy = peerId;
+        if (Array.isArray(upd.finalOptions)) target.pollFinalOptions = upd.finalOptions.map(Number).filter(Number.isInteger);
+        if (typeof upd.comment === "string") target.pollCloseComment = upd.comment;
       }
     }
     await DB.saveP2PMessage(stripTransient(target)).catch(() => {});
@@ -5592,12 +5615,69 @@
   }
 
   // --- Group Polls (Render, Vote, Close & Create Modal) ---
+  function formatPollDateOption(opt) {
+    if (!opt || !opt.date) return String(opt?.text || "");
+    const parts = String(opt.date).split("-").map(Number);
+    let dateLabel = opt.date;
+    if (parts.length === 3 && !parts.some(Number.isNaN)) {
+      const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+      try {
+        dateLabel = dt.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: dt.getFullYear() !== new Date().getFullYear() ? "numeric" : undefined });
+      } catch {}
+    }
+    let timePart = "";
+    if (opt.allDay) {
+      timePart = "All day";
+    } else if (opt.startTime) {
+      timePart = opt.endTime ? `${opt.startTime}–${opt.endTime}` : opt.startTime;
+    }
+    const base = timePart ? `${dateLabel} · ${timePart}` : dateLabel;
+    return opt.note ? `${base} (${opt.note})` : base;
+  }
+
+  function pollOptionToCalendarEvent(opt, title, location, notes) {
+    const dateStr = String(opt?.date || "").trim();
+    const allDay = !!opt?.allDay || !opt?.startTime;
+    if (allDay) {
+      return {
+        title: opt?.note ? `${title} — ${opt.note}` : title,
+        start: dateStr,
+        end: "",
+        allDay: true,
+        location: location || "",
+        description: notes || "",
+      };
+    }
+    // Construct local Date -> RFC3339 UTC timestamp so server stores exact instant regardless of TZ
+    const [y, mo, d] = dateStr.split("-").map(Number);
+    const [sh, sm] = String(opt.startTime || "09:00").split(":").map(Number);
+    const startDt = new Date(y, (mo || 1) - 1, d || 1, sh || 0, sm || 0, 0);
+    let endDt = new Date(startDt.getTime() + 60 * 60 * 1000);
+    if (opt.endTime) {
+      const [eh, em] = String(opt.endTime).split(":").map(Number);
+      const cand = new Date(y, (mo || 1) - 1, d || 1, eh || 0, em || 0, 0);
+      if (cand.getTime() > startDt.getTime()) endDt = cand;
+    }
+    return {
+      title: opt?.note ? `${title} — ${opt.note}` : title,
+      start: startDt.toISOString(),
+      end: endDt.toISOString(),
+      allDay: false,
+      location: location || "",
+      description: notes || "",
+    };
+  }
+
   function buildPollCard(m, p, conv) {
     const poll = p.poll || {};
     const options = Array.isArray(poll.options) ? poll.options : [];
     const allowMultiple = !!poll.allowMultiple;
     const anonymous = !!poll.anonymous;
     const closed = !!m.pollClosed;
+    const isDatePoll = poll.pollType === "datetime" || options.some((o) => o && typeof o === "object" && !!o.date);
+    const finalSet = new Set(Array.isArray(m.pollFinalOptions) ? m.pollFinalOptions.map(Number) : []);
+    const hasExplicitFinal = closed && finalSet.size > 0;
+    const closeComment = (m._pollCloseComment || m.pollCloseComment || "").trim();
 
     const voteMap = new Map();
     let totalVotes = 0;
@@ -5620,7 +5700,7 @@
     const head = document.createElement("div");
     head.className = "poll-head";
     head.innerHTML = `
-      <span class="poll-kicker">📊 Poll</span>
+      <span class="poll-kicker">${isDatePoll ? "📅 Date Poll" : "📊 Poll"}</span>
       <span class="poll-badge">${allowMultiple ? "Multiple choice" : "Single choice"}</span>
       ${anonymous ? `<span class="poll-badge">Anonymous</span>` : ""}
       ${closed ? `<span class="poll-badge closed">Closed</span>` : ""}
@@ -5637,16 +5717,20 @@
     const listEl = document.createElement("div");
     listEl.className = "poll-options";
     options.forEach((rawOpt, idx) => {
-      const label = typeof rawOpt === "string" ? rawOpt : String(rawOpt?.text || "");
+      const optObj = typeof rawOpt === "string" ? { id: idx, text: rawOpt } : (rawOpt || { id: idx, text: "" });
+      const label = optObj.text || formatPollDateOption(optObj);
       const summary = voteMap.get(idx);
       const count = summary ? Number(summary.count || 0) : 0;
       const mine = !!(summary && summary.mine);
       const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
-      const isWinner = closed && maxVotes > 0 && count === maxVotes;
+      const isFinalChoice = hasExplicitFinal && finalSet.has(idx);
+      const isWinner = closed && !hasExplicitFinal && maxVotes > 0 && count === maxVotes;
 
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "poll-opt-btn" + (mine ? " is-voted" : "") + (isWinner ? " is-winner" : "");
+      btn.className = "poll-opt-btn"
+        + (mine ? " is-voted" : "")
+        + (isFinalChoice ? " is-final-result" : (isWinner ? " is-winner" : ""));
       btn.disabled = closed;
 
       const fill = document.createElement("span");
@@ -5657,10 +5741,28 @@
       const row = document.createElement("div");
       row.className = "poll-opt-row";
       row.innerHTML = `
-        <span class="poll-opt-check ${allowMultiple ? "is-multi" : ""}">${mine ? "✓" : ""}</span>
-        <span class="poll-opt-label">${escapeHtml(label)}</span>
+        <span class="poll-opt-check ${allowMultiple ? "is-multi" : ""}">${isFinalChoice ? "🏆" : (mine ? "✓" : "")}</span>
+        <span class="poll-opt-label">${escapeHtml(label)}${isFinalChoice ? `<span class="poll-final-pill">Final Result</span>` : ""}</span>
         <span class="poll-opt-stats">${count > 0 ? `${count} · ${pct}%` : "0"}</span>
       `;
+      if (isDatePoll && optObj.date) {
+        const miniCal = document.createElement("span");
+        miniCal.className = "poll-opt-cal-mini";
+        miniCal.setAttribute("role", "button");
+        miniCal.tabIndex = 0;
+        miniCal.title = "Add this date to calendar";
+        miniCal.textContent = "📅";
+        const onPick = (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          openPollCalendarModal(m, poll, [idx]);
+        };
+        miniCal.addEventListener("click", onPick);
+        miniCal.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") onPick(ev);
+        });
+        row.appendChild(miniCal);
+      }
       btn.appendChild(row);
 
       if (!anonymous && summary?.voters?.length) {
@@ -5692,7 +5794,19 @@
     });
     card.appendChild(listEl);
 
-    // Footer (vote count + Close Poll button for creator / group admin)
+    // Optional closing comment callout
+    if (closed && closeComment) {
+      const commEl = document.createElement("div");
+      commEl.className = "poll-close-comment";
+      const closer = m.pollClosedBy ? lookupPerson(conv, m.pollClosedBy)?.nickname : "";
+      commEl.innerHTML = `
+        <div class="poll-close-comment-by">🏁 Final note${closer ? ` · ${escapeHtml(closer)}` : ""}</div>
+        <div>${formatRichText(closeComment)}</div>
+      `;
+      card.appendChild(commEl);
+    }
+
+    // Footer (vote count + Add to Calendar + Close Poll button for creator / group admin)
     const foot = document.createElement("div");
     foot.className = "poll-footer";
     const summarySpan = document.createElement("span");
@@ -5705,6 +5819,30 @@
     }
     foot.appendChild(summarySpan);
 
+    const actionsWrap = document.createElement("div");
+    actionsWrap.className = "poll-footer-actions";
+
+    if (isDatePoll) {
+      const calBtn = document.createElement("button");
+      calBtn.type = "button";
+      calBtn.className = "poll-cal-btn";
+      calBtn.textContent = "📅 Add to Calendar";
+      calBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        let defaultIdxs = [];
+        if (hasExplicitFinal) {
+          defaultIdxs = Array.from(finalSet);
+        } else if (closed && maxVotes > 0) {
+          options.forEach((_, i) => {
+            if (Number(voteMap.get(i)?.count || 0) === maxVotes) defaultIdxs.push(i);
+          });
+        }
+        if (!defaultIdxs.length) defaultIdxs = [0];
+        openPollCalendarModal(m, poll, defaultIdxs);
+      });
+      actionsWrap.appendChild(calBtn);
+    }
+
     const canClose = !closed && me && (m.senderId === me.id || isGroupAdmin(conv, me.id));
     if (canClose) {
       const closeBtn = document.createElement("button");
@@ -5713,11 +5851,12 @@
       closeBtn.textContent = "Close Poll";
       closeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        closePollMessage(m);
+        openClosePollModal(m, poll, voteMap, totalVotes, maxVotes);
       });
-      foot.appendChild(closeBtn);
+      actionsWrap.appendChild(closeBtn);
     }
 
+    if (actionsWrap.childElementCount > 0) foot.appendChild(actionsWrap);
     card.appendChild(foot);
     return card;
   }
@@ -5761,12 +5900,50 @@
     }
   }
 
-  async function closePollMessage(msg) {
+  let closingPollState = null;
+
+  function openClosePollModal(msg, poll, voteMap, totalVotes, maxVotes) {
+    const dlg = $("poll-close-dialog");
+    if (!dlg) return;
+    closingPollState = { msg, poll };
+    $("poll-close-question").textContent = poll.question || "Poll";
+    $("poll-close-comment").value = "";
+    showErr($("poll-close-err"), "");
+    const list = $("poll-close-options");
+    list.innerHTML = "";
+    const options = Array.isArray(poll.options) ? poll.options : [];
+    options.forEach((rawOpt, idx) => {
+      const optObj = typeof rawOpt === "string" ? { text: rawOpt } : (rawOpt || {});
+      const label = optObj.text || formatPollDateOption(optObj);
+      const count = Number(voteMap.get(idx)?.count || 0);
+      const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+      const precheck = maxVotes > 0 && count === maxVotes;
+
+      const row = document.createElement("label");
+      row.className = "poll-close-opt-row";
+      row.innerHTML = `
+        <input type="checkbox" value="${idx}" ${precheck ? "checked" : ""} />
+        <div class="poll-close-opt-meta">
+          <span>${escapeHtml(label)}</span>
+          <span class="poll-close-opt-stats">${count} vote${count === 1 ? "" : "s"}${totalVotes > 0 ? ` · ${pct}%` : ""}</span>
+        </div>
+      `;
+      list.appendChild(row);
+    });
+    dlg.showModal();
+  }
+
+  async function closePollMessage(msg, finalOptions = [], comment = "") {
     const conv = activeConv();
     if (!conv || !me || msg.pollClosed) return;
+    const cleanFinal = Array.isArray(finalOptions) ? finalOptions.map(Number).filter(Number.isInteger) : [];
+    const cleanComment = String(comment || "").trim();
     try {
       if (msg.transport === "p2p" || conv.p2pOnly) {
         msg.pollClosed = true;
+        msg.pollClosedBy = me.id;
+        msg.pollFinalOptions = cleanFinal;
+        if (cleanComment) msg.pollCloseComment = cleanComment;
         await DB.saveP2PMessage(stripTransient(msg)).catch(() => {});
         for (const r of convRecipients(conv)) {
           P2P.sendPacket(r.id, {
@@ -5775,15 +5952,30 @@
               conversationId: conv.id,
               messageId: msg.id,
               action: "pollClose",
+              finalOptions: cleanFinal,
+              comment: cleanComment,
             },
           });
         }
         renderMessages(false);
       } else {
+        const body = { finalOptions: cleanFinal };
+        if (cleanComment) {
+          const key = await getConversationKey(conv);
+          if (key) {
+            const enc = await CRYPTO.encryptJSON(key, conv.id, { comment: cleanComment });
+            body.commentCt = enc.ciphertext;
+            body.commentIv = enc.iv;
+          } else {
+            body.comment = cleanComment;
+          }
+        }
         const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/messages/${encodeURIComponent(msg.id)}/poll-close`, {
           method: "POST",
+          body: JSON.stringify(body),
         });
         res.message.payload = msg.payload;
+        res.message._pollCloseComment = cleanComment;
         res.message.transport = msg.transport || res.message.transport;
         if (!res.message.receipts?.length && msg.receipts?.length) res.message.receipts = msg.receipts;
         const list = messagesByConv.get(conv.id) || [];
@@ -5796,12 +5988,231 @@
     }
   }
 
+  // --- Add Date Poll Option(s) to Connected Calendars ---
+  let pollCalModalState = null;
+
+  async function openPollCalendarModal(msg, poll, preselectIdxs = []) {
+    const dlg = $("poll-cal-dialog");
+    if (!dlg) return;
+    showErr($("poll-cal-err"), "");
+    const options = Array.isArray(poll.options) ? poll.options : [];
+    const dateOpts = options
+      .map((rawOpt, idx) => ({ idx, opt: typeof rawOpt === "string" ? { text: rawOpt } : (rawOpt || {}) }))
+      .filter((x) => !!x.opt.date);
+    if (!dateOpts.length) {
+      showToast("This poll has no date/time options.");
+      return;
+    }
+
+    const preSet = new Set(preselectIdxs.map(Number));
+    pollCalModalState = { msg, poll, dateOpts };
+
+    const datesBox = $("poll-cal-dates");
+    datesBox.innerHTML = "";
+    for (const item of dateOpts) {
+      const checked = preSet.has(item.idx);
+      const row = document.createElement("label");
+      row.className = "poll-cal-check-row";
+      row.innerHTML = `
+        <input type="checkbox" value="${item.idx}" ${checked ? "checked" : ""} />
+        <span>${escapeHtml(item.opt.text || formatPollDateOption(item.opt))}</span>
+      `;
+      datesBox.appendChild(row);
+    }
+
+    $("poll-cal-title").value = poll.question || "Group Event";
+    $("poll-cal-location").value = "";
+    $("poll-cal-notes").value = (msg._pollCloseComment || msg.pollCloseComment || "").trim();
+
+    // Load fresh connected calendars list from server
+    let cals = calendarsList;
+    try {
+      const data = await api("/api/calendars");
+      cals = Array.isArray(data.calendars) ? data.calendars : [];
+      calendarsList = cals;
+    } catch {}
+
+    const calBox = $("poll-cal-list");
+    calBox.innerHTML = "";
+    if (!cals.length) {
+      calBox.innerHTML = '<div class="cqr-empty">No calendars connected yet — enable the local calendar below or download .ics.</div>';
+      $("poll-cal-create-new").checked = true;
+      $("poll-cal-new-name").hidden = false;
+    } else {
+      cals.forEach((cal, i) => {
+        const row = document.createElement("label");
+        row.className = "poll-cal-check-row";
+        row.innerHTML = `
+          <input type="checkbox" value="${escapeHtml(cal.id)}" ${i === 0 ? "checked" : ""} />
+          <span class="poll-cal-dot" style="background:${escapeHtml(cal.color || "#10b981")}"></span>
+          <span>${escapeHtml(cal.name)}</span>
+          <span class="muted small" style="margin-left:auto">${cal.sourceType === "url" ? "iCal URL" : "Local"}</span>
+        `;
+        calBox.appendChild(row);
+      });
+      $("poll-cal-create-new").checked = false;
+      $("poll-cal-new-name").hidden = true;
+    }
+
+    dlg.showModal();
+  }
+
+  function downloadPollEventsICS(events, filenameBase) {
+    const esc = (s) => String(s || "").replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/;/g, "\\;").replace(/,/g, "\\,");
+    const fmtUTC = (iso) => new Date(iso).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+    const lines = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//OnlyUs//Date Poll//EN",
+    ];
+    events.forEach((ev, i) => {
+      lines.push("BEGIN:VEVENT");
+      lines.push(`UID:onlyus-poll-${Date.now()}-${i}@onlyus.local`);
+      lines.push(`DTSTAMP:${fmtUTC(new Date().toISOString())}`);
+      if (ev.allDay) {
+        const d1 = String(ev.start).replace(/-/g, "");
+        const [y, m, d] = String(ev.start).split("-").map(Number);
+        const next = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + 1));
+        const d2 = next.toISOString().slice(0, 10).replace(/-/g, "");
+        lines.push(`DTSTART;VALUE=DATE:${d1}`);
+        lines.push(`DTEND;VALUE=DATE:${d2}`);
+      } else {
+        lines.push(`DTSTART:${fmtUTC(ev.start)}`);
+        lines.push(`DTEND:${fmtUTC(ev.end || new Date(new Date(ev.start).getTime() + 3600000).toISOString())}`);
+      }
+      lines.push(`SUMMARY:${esc(ev.title)}`);
+      if (ev.location) lines.push(`LOCATION:${esc(ev.location)}`);
+      if (ev.description) lines.push(`DESCRIPTION:${esc(ev.description)}`);
+      lines.push("END:VEVENT");
+    });
+    lines.push("END:VCALENDAR");
+    const blob = new Blob([lines.join("\r\n") + "\r\n"], { type: "text/calendar;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${String(filenameBase || "onlyus-event").replace(/[^a-z0-9-_]+/gi, "-").slice(0, 48)}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      URL.revokeObjectURL(a.href);
+      a.remove();
+    }, 500);
+  }
+
+  let pollDraftType = "text"; // "text" | "datetime"
   let pollDraftOptions = ["", ""];
+  let pollDraftDateOptions = [];
+
+  function defaultDateStr(offsetDays = 1) {
+    const d = new Date();
+    d.setDate(d.getDate() + offsetDays);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function makeDefaultDateOption(offsetDays = 1) {
+    return { date: defaultDateStr(offsetDays), startTime: "18:00", endTime: "20:00", allDay: false, note: "" };
+  }
 
   function renderPollOptionInputs(focusIdx = -1) {
     const container = $("poll-options-list");
     if (!container) return;
     container.innerHTML = "";
+    const isDT = pollDraftType === "datetime";
+    if ($("poll-opts-label")) {
+      $("poll-opts-label").textContent = isDT ? "Date & Time Options (2–10)" : "Options (2–10)";
+    }
+
+    if (isDT) {
+      pollDraftDateOptions.forEach((item, idx) => {
+        const row = document.createElement("div");
+        row.className = "poll-dt-edit-row";
+
+        const top = document.createElement("div");
+        top.className = "poll-dt-top";
+
+        const badge = document.createElement("span");
+        badge.className = "poll-opt-edit-idx";
+        badge.textContent = String(idx + 1);
+
+        const dateIn = document.createElement("input");
+        dateIn.type = "date";
+        dateIn.value = item.date || "";
+        dateIn.addEventListener("input", () => { item.date = dateIn.value; });
+
+        const startIn = document.createElement("input");
+        startIn.type = "time";
+        startIn.value = item.startTime || "";
+        startIn.hidden = !!item.allDay;
+        startIn.title = "Start time";
+        startIn.addEventListener("input", () => { item.startTime = startIn.value; });
+
+        const dash = document.createElement("span");
+        dash.className = "poll-dt-dash";
+        dash.textContent = "–";
+        dash.hidden = !!item.allDay;
+
+        const endIn = document.createElement("input");
+        endIn.type = "time";
+        endIn.value = item.endTime || "";
+        endIn.hidden = !!item.allDay;
+        endIn.title = "End time (optional)";
+        endIn.addEventListener("input", () => { item.endTime = endIn.value; });
+
+        top.appendChild(badge);
+        top.appendChild(dateIn);
+        top.appendChild(startIn);
+        top.appendChild(dash);
+        top.appendChild(endIn);
+
+        if (pollDraftDateOptions.length > 2) {
+          const rm = document.createElement("button");
+          rm.type = "button";
+          rm.className = "icon-btn xs";
+          rm.title = "Remove option";
+          rm.textContent = "✕";
+          rm.addEventListener("click", () => {
+            pollDraftDateOptions.splice(idx, 1);
+            renderPollOptionInputs();
+          });
+          top.appendChild(rm);
+        }
+
+        const bot = document.createElement("div");
+        bot.className = "poll-dt-bottom";
+
+        const noteIn = document.createElement("input");
+        noteIn.type = "text";
+        noteIn.maxLength = 60;
+        noteIn.placeholder = "Optional note (e.g. Dinner, Zoom, Backup)";
+        noteIn.value = item.note || "";
+        noteIn.addEventListener("input", () => { item.note = noteIn.value; });
+
+        const allDayLbl = document.createElement("label");
+        allDayLbl.className = "poll-dt-allday";
+        const allDayCb = document.createElement("input");
+        allDayCb.type = "checkbox";
+        allDayCb.checked = !!item.allDay;
+        allDayCb.addEventListener("change", () => {
+          item.allDay = allDayCb.checked;
+          startIn.hidden = item.allDay;
+          dash.hidden = item.allDay;
+          endIn.hidden = item.allDay;
+        });
+        allDayLbl.appendChild(allDayCb);
+        allDayLbl.appendChild(document.createTextNode("All day"));
+
+        bot.appendChild(noteIn);
+        bot.appendChild(allDayLbl);
+
+        row.appendChild(top);
+        row.appendChild(bot);
+        container.appendChild(row);
+      });
+      const addBtn = $("btn-poll-add-opt");
+      if (addBtn) addBtn.disabled = pollDraftDateOptions.length >= 10;
+      return;
+    }
+
     pollDraftOptions.forEach((val, idx) => {
       const row = document.createElement("div");
       row.className = "poll-opt-edit-row";
@@ -5857,6 +6268,25 @@
     }
   }
 
+  function setPollDraftType(nextType) {
+    pollDraftType = nextType === "datetime" ? "datetime" : "text";
+    document.querySelectorAll(".poll-type-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.pollType === pollDraftType);
+    });
+    if ($("poll-question-input")) {
+      $("poll-question-input").placeholder = pollDraftType === "datetime"
+        ? "e.g. When should we meet for dinner?"
+        : "e.g. Where should we meet on Friday?";
+    }
+    if (pollDraftType === "datetime") {
+      if (pollDraftDateOptions.length < 2) {
+        pollDraftDateOptions = [makeDefaultDateOption(1), makeDefaultDateOption(2)];
+      }
+      $("poll-multi").checked = true;
+    }
+    renderPollOptionInputs();
+  }
+
   function openCreatePollModal() {
     const conv = activeConv();
     if (!conv || !isGroupConv(conv)) {
@@ -5868,7 +6298,8 @@
     $("poll-anon").checked = false;
     $("poll-form-err").hidden = true;
     pollDraftOptions = ["", ""];
-    renderPollOptionInputs();
+    pollDraftDateOptions = [makeDefaultDateOption(1), makeDefaultDateOption(2)];
+    setPollDraftType("text");
     $("poll-dialog").showModal();
     $("poll-question-input").focus();
   }
@@ -6934,11 +7365,20 @@
   if ($("btn-poll")) {
     $("btn-poll").addEventListener("click", () => openCreatePollModal());
   }
+  document.querySelectorAll(".poll-type-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setPollDraftType(btn.dataset.pollType || "text"));
+  });
   if ($("btn-poll-add-opt")) {
     $("btn-poll-add-opt").addEventListener("click", () => {
-      if (pollDraftOptions.length >= 10) return;
-      pollDraftOptions.push("");
-      renderPollOptionInputs(pollDraftOptions.length - 1);
+      if (pollDraftType === "datetime") {
+        if (pollDraftDateOptions.length >= 10) return;
+        pollDraftDateOptions.push(makeDefaultDateOption(pollDraftDateOptions.length + 1));
+        renderPollOptionInputs();
+      } else {
+        if (pollDraftOptions.length >= 10) return;
+        pollDraftOptions.push("");
+        renderPollOptionInputs(pollDraftOptions.length - 1);
+      }
     });
   }
   if ($("poll-form")) {
@@ -6953,30 +7393,136 @@
         return;
       }
       const question = $("poll-question-input").value.trim();
-      const cleanOpts = pollDraftOptions.map((s) => s.trim()).filter(Boolean);
       if (!question) {
         errEl.textContent = "Please enter a poll question.";
         errEl.hidden = false;
         $("poll-question-input").focus();
         return;
       }
-      if (cleanOpts.length < 2) {
-        errEl.textContent = "Please enter at least 2 poll options.";
-        errEl.hidden = false;
-        return;
+      let builtOptions = [];
+      if (pollDraftType === "datetime") {
+        const cleanDates = pollDraftDateOptions.filter((d) => d && String(d.date || "").trim());
+        if (cleanDates.length < 2) {
+          errEl.textContent = "Please enter at least 2 date options.";
+          errEl.hidden = false;
+          return;
+        }
+        builtOptions = cleanDates.map((d, idx) => {
+          const item = {
+            id: idx,
+            date: String(d.date).trim(),
+            startTime: d.allDay ? "" : String(d.startTime || "").trim(),
+            endTime: d.allDay ? "" : String(d.endTime || "").trim(),
+            allDay: !!d.allDay || !String(d.startTime || "").trim(),
+            note: String(d.note || "").trim(),
+          };
+          item.text = formatPollDateOption(item);
+          return item;
+        });
+      } else {
+        const cleanOpts = pollDraftOptions.map((s) => s.trim()).filter(Boolean);
+        if (cleanOpts.length < 2) {
+          errEl.textContent = "Please enter at least 2 poll options.";
+          errEl.hidden = false;
+          return;
+        }
+        builtOptions = cleanOpts.map((text, idx) => ({ id: idx, text }));
       }
       const payload = {
         kind: "poll",
-        text: "📊 " + question,
+        text: (pollDraftType === "datetime" ? "📅 " : "📊 ") + question,
         poll: {
           question,
-          options: cleanOpts.map((text, idx) => ({ id: idx, text })),
+          pollType: pollDraftType,
+          options: builtOptions,
           allowMultiple: $("poll-multi").checked,
           anonymous: $("poll-anon").checked,
         },
       };
       $("poll-dialog").close();
       await sendEncryptedPayload(payload);
+    });
+  }
+  if ($("poll-close-form")) {
+    $("poll-close-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!closingPollState?.msg) return;
+      const checked = Array.from($("poll-close-options").querySelectorAll('input[type="checkbox"]:checked'))
+        .map((cb) => Number(cb.value))
+        .filter(Number.isInteger);
+      const comment = ($("poll-close-comment").value || "").trim();
+      const targetMsg = closingPollState.msg;
+      closingPollState = null;
+      $("poll-close-dialog").close();
+      await closePollMessage(targetMsg, checked, comment);
+    });
+  }
+  if ($("poll-cal-create-new")) {
+    $("poll-cal-create-new").addEventListener("change", () => {
+      $("poll-cal-new-name").hidden = !$("poll-cal-create-new").checked;
+    });
+  }
+  function collectSelectedPollCalendarEvents() {
+    if (!pollCalModalState) return [];
+    const title = ($("poll-cal-title").value || "").trim();
+    const location = ($("poll-cal-location").value || "").trim();
+    const notes = ($("poll-cal-notes").value || "").trim();
+    const chosenIdxs = new Set(
+      Array.from($("poll-cal-dates").querySelectorAll('input[type="checkbox"]:checked')).map((cb) => Number(cb.value))
+    );
+    return pollCalModalState.dateOpts
+      .filter((x) => chosenIdxs.has(x.idx))
+      .map((x) => pollOptionToCalendarEvent(x.opt, title, location, notes));
+  }
+  if ($("btn-poll-cal-ics")) {
+    $("btn-poll-cal-ics").addEventListener("click", () => {
+      showErr($("poll-cal-err"), "");
+      const events = collectSelectedPollCalendarEvents();
+      if (!events.length) {
+        showErr($("poll-cal-err"), "Select at least one date option.");
+        return;
+      }
+      downloadPollEventsICS(events, $("poll-cal-title").value || "onlyus-event");
+      showToast(`Downloaded ${events.length} event${events.length === 1 ? "" : "s"} (.ics)`);
+    });
+  }
+  if ($("poll-cal-form")) {
+    $("poll-cal-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showErr($("poll-cal-err"), "");
+      const events = collectSelectedPollCalendarEvents();
+      if (!events.length) {
+        showErr($("poll-cal-err"), "Select at least one date option.");
+        return;
+      }
+      const calendarIds = Array.from($("poll-cal-list").querySelectorAll('input[type="checkbox"]:checked'))
+        .map((cb) => cb.value)
+        .filter(Boolean);
+      const createCalendarName = $("poll-cal-create-new").checked
+        ? (($("poll-cal-new-name").value || "").trim() || "My Calendar")
+        : "";
+      if (!calendarIds.length && !createCalendarName) {
+        showErr($("poll-cal-err"), "Select at least one connected calendar (or create a local calendar).");
+        return;
+      }
+      const btn = $("btn-poll-cal-submit");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/calendars/events", {
+          method: "POST",
+          body: JSON.stringify({ calendarIds, createCalendarName, events }),
+        });
+        $("poll-cal-dialog").close();
+        const calCount = (res.calendars || []).length;
+        showToast(`📅 Added ${events.length} event${events.length === 1 ? "" : "s"} to ${calCount} calendar${calCount === 1 ? "" : "s"}`);
+        if (typeof loadCalendars === "function") {
+          loadCalendars().catch(() => {});
+        }
+      } catch (err) {
+        showErr($("poll-cal-err"), err.message || "Could not add to calendar");
+      } finally {
+        btn.disabled = false;
+      }
     });
   }
   $("cam-close").addEventListener("click", closeCameraModal);

@@ -185,15 +185,199 @@ func sortCalendarEvents(events []CalendarEvent) {
 }
 
 func (s *Server) loadCalendarEvents(ctx context.Context, cd store.CalendarSubscriptionData, from, to time.Time) ([]CalendarEvent, error) {
-	raw := cd.ICSData
+	var all []CalendarEvent
+	var fetchErr error
 	if cd.URL != "" {
 		fetched, err := s.fetchICSFeed(ctx, cd.URL)
 		if err != nil {
-			return nil, err
+			fetchErr = err
+		} else {
+			all = append(all, parseICSEvents(fetched, cd.CalendarSubscription, from, to)...)
 		}
-		raw = fetched
 	}
-	return parseICSEvents(raw, cd.CalendarSubscription, from, to), nil
+	if strings.TrimSpace(cd.ICSData) != "" {
+		all = append(all, parseICSEvents(cd.ICSData, cd.CalendarSubscription, from, to)...)
+	}
+	if fetchErr != nil && len(all) == 0 {
+		return nil, fetchErr
+	}
+	return all, nil
+}
+
+func escapeICSText(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.ReplaceAll(s, "\n", `\n`)
+	s = strings.ReplaceAll(s, ";", `\;`)
+	s = strings.ReplaceAll(s, ",", `\,`)
+	return s
+}
+
+func buildVEventBlock(uid, title, startStr, endStr string, allDay bool, description, location string) (string, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return "", fmt.Errorf("event title is required")
+	}
+	startStr = strings.TrimSpace(startStr)
+	endStr = strings.TrimSpace(endStr)
+	if startStr == "" {
+		return "", fmt.Errorf("event start date/time is required")
+	}
+
+	var dtStartLine, dtEndLine string
+	if allDay || (len(startStr) == 10 && !strings.Contains(startStr, "T")) {
+		st, err := time.Parse("2006-01-02", startStr[:min(10, len(startStr))])
+		if err != nil {
+			return "", fmt.Errorf("invalid all-day start date %q", startStr)
+		}
+		en := st.AddDate(0, 0, 1)
+		if endStr != "" {
+			if parsedEnd, perr := time.Parse("2006-01-02", endStr[:min(10, len(endStr))]); perr == nil {
+				if parsedEnd.After(st) {
+					en = parsedEnd
+				}
+			}
+		}
+		dtStartLine = "DTSTART;VALUE=DATE:" + st.Format("20060102")
+		dtEndLine = "DTEND;VALUE=DATE:" + en.Format("20060102")
+	} else {
+		parseDT := func(raw string) (time.Time, error) {
+			for _, layout := range []string{
+				time.RFC3339,
+				time.RFC3339Nano,
+				"2006-01-02T15:04:05",
+				"2006-01-02T15:04",
+			} {
+				if t, err := time.Parse(layout, raw); err == nil {
+					return t.UTC(), nil
+				}
+			}
+			return time.Time{}, fmt.Errorf("invalid timestamp %q", raw)
+		}
+		st, err := parseDT(startStr)
+		if err != nil {
+			return "", err
+		}
+		en := st.Add(time.Hour)
+		if endStr != "" {
+			if parsedEnd, perr := parseDT(endStr); perr == nil && parsedEnd.After(st) {
+				en = parsedEnd
+			}
+		}
+		dtStartLine = "DTSTART:" + st.Format("20060102T150405Z")
+		dtEndLine = "DTEND:" + en.Format("20060102T150405Z")
+	}
+
+	var b strings.Builder
+	b.WriteString("BEGIN:VEVENT\r\n")
+	b.WriteString("UID:" + uid + "@onlyus.local\r\n")
+	b.WriteString("DTSTAMP:" + time.Now().UTC().Format("20060102T150405Z") + "\r\n")
+	b.WriteString(dtStartLine + "\r\n")
+	b.WriteString(dtEndLine + "\r\n")
+	b.WriteString("SUMMARY:" + escapeICSText(title) + "\r\n")
+	if strings.TrimSpace(description) != "" {
+		b.WriteString("DESCRIPTION:" + escapeICSText(strings.TrimSpace(description)) + "\r\n")
+	}
+	if strings.TrimSpace(location) != "" {
+		b.WriteString("LOCATION:" + escapeICSText(strings.TrimSpace(location)) + "\r\n")
+	}
+	b.WriteString("END:VEVENT")
+	return b.String(), nil
+}
+
+func (s *Server) handleAddCalendarEvents(w http.ResponseWriter, r *http.Request) {
+	u, err := s.userFromRequest(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var in struct {
+		CalendarIDs        []string `json:"calendarIds"`
+		CreateCalendarName string   `json:"createCalendarName"`
+		Events             []struct {
+			Title       string `json:"title"`
+			Start       string `json:"start"`
+			End         string `json:"end"`
+			AllDay      bool   `json:"allDay"`
+			Description string `json:"description"`
+			Location    string `json:"location"`
+		} `json:"events"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if len(in.Events) == 0 {
+		writeError(w, http.StatusBadRequest, "at least one event is required")
+		return
+	}
+	if len(in.Events) > 20 {
+		writeError(w, http.StatusBadRequest, "too many events in one request")
+		return
+	}
+
+	blocks := make([]string, 0, len(in.Events))
+	for i, ev := range in.Events {
+		uid := fmt.Sprintf("onlyus-%d-%d", time.Now().UTC().UnixNano(), i)
+		blk, berr := buildVEventBlock(uid, ev.Title, ev.Start, ev.End, ev.AllDay, ev.Description, ev.Location)
+		if berr != nil {
+			writeError(w, http.StatusBadRequest, berr.Error())
+			return
+		}
+		blocks = append(blocks, blk)
+	}
+	combined := strings.Join(blocks, "\r\n")
+
+	targetIDs := make([]string, 0, len(in.CalendarIDs)+1)
+	seen := make(map[string]bool)
+	for _, cid := range in.CalendarIDs {
+		cid = strings.TrimSpace(cid)
+		if cid != "" && !seen[cid] {
+			seen[cid] = true
+			targetIDs = append(targetIDs, cid)
+		}
+	}
+
+	var createdCal *store.CalendarSubscription
+	if name := strings.TrimSpace(in.CreateCalendarName); name != "" {
+		icsDoc := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//OnlyUs//Poll Calendar//EN\r\n" + combined + "\r\nEND:VCALENDAR\r\n"
+		cal, cerr := s.Store.CreateCalendar(store.CreateCalendarInput{
+			UserID:  u.ID,
+			Name:    name,
+			ICSData: icsDoc,
+			Color:   "#10b981",
+		})
+		if cerr != nil {
+			writeStoreError(w, cerr)
+			return
+		}
+		createdCal = &cal
+	}
+
+	if len(targetIDs) == 0 && createdCal == nil {
+		writeError(w, http.StatusBadRequest, "select at least one calendar")
+		return
+	}
+
+	updated := make([]store.CalendarSubscription, 0, len(targetIDs)+1)
+	if createdCal != nil {
+		updated = append(updated, *createdCal)
+	}
+	for _, cid := range targetIDs {
+		cal, aerr := s.Store.AppendCalendarEvents(cid, u.ID, combined)
+		if aerr != nil {
+			writeStoreError(w, aerr)
+			return
+		}
+		updated = append(updated, cal)
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"ok":         true,
+		"addedCount": len(in.Events),
+		"calendars":  updated,
+	})
 }
 
 func (s *Server) fetchICSFeed(ctx context.Context, rawURL string) (string, error) {

@@ -2,11 +2,20 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
 const MaxPollOptions = 12
+
+type ClosePollInput struct {
+	FinalOptions []int
+	Comment      string
+	CommentCT    string
+	CommentIV    string
+}
 
 type PollVoter struct {
 	UserID   string `json:"userId"`
@@ -86,6 +95,13 @@ func (s *Store) VotePoll(convID, msgID, userID string, optionIdx int, allowMulti
 // ClosePoll locks a poll so no further votes can be cast.
 // Allowed for the poll's creator or any group admin.
 func (s *Store) ClosePoll(convID, msgID, userID string) (Message, error) {
+	return s.ClosePollWithResult(convID, msgID, userID, ClosePollInput{})
+}
+
+// ClosePollWithResult locks a poll and optionally records one or more final winning options
+// plus an optional closing comment (plaintext or E2EE ciphertext).
+// Allowed for the poll's creator or any group admin.
+func (s *Store) ClosePollWithResult(convID, msgID, userID string, in ClosePollInput) (Message, error) {
 	if !s.IsConversationMember(convID, userID) {
 		return Message{}, ErrForbidden
 	}
@@ -111,8 +127,36 @@ func (s *Store) ClosePoll(convID, msgID, userID string) (Message, error) {
 		}
 	}
 
-	_, err = s.db.Exec(`INSERT OR IGNORE INTO poll_closures(message_id, closed_by, closed_at) VALUES(?,?,?)`,
-		msgID, userID, fmtTime(now()))
+	// Sanitize, deduplicate & sort final result option indices
+	seen := make(map[int]bool, len(in.FinalOptions))
+	cleanFinal := make([]int, 0, len(in.FinalOptions))
+	for _, idx := range in.FinalOptions {
+		if idx < 0 || idx >= MaxPollOptions {
+			return Message{}, fmt.Errorf("invalid final poll option index")
+		}
+		if !seen[idx] {
+			seen[idx] = true
+			cleanFinal = append(cleanFinal, idx)
+		}
+	}
+	sort.Ints(cleanFinal)
+	finalJSONBytes, _ := json.Marshal(cleanFinal)
+
+	comment := strings.TrimSpace(in.Comment)
+	if len(comment) > 1000 {
+		comment = comment[:1000]
+	}
+	commentCT := strings.TrimSpace(in.CommentCT)
+	commentIV := strings.TrimSpace(in.CommentIV)
+	if len(commentCT) > 8192 {
+		return Message{}, fmt.Errorf("encrypted closing comment is too large")
+	}
+
+	_, err = s.db.Exec(`
+INSERT INTO poll_closures(message_id, closed_by, closed_at, final_options_json, close_comment, close_comment_ct, close_comment_iv)
+VALUES(?,?,?,?,?,?,?)
+ON CONFLICT(message_id) DO NOTHING`,
+		msgID, userID, fmtTime(now()), string(finalJSONBytes), comment, commentCT, commentIV)
 	if err != nil {
 		return Message{}, err
 	}
@@ -138,16 +182,26 @@ func (s *Store) attachPolls(list []Message, viewerID string) ([]Message, error) 
 	ph := strings.Repeat("?,", len(pollIDs))
 	ph = ph[:len(ph)-1]
 
-	// 1. Load closures
-	cRows, err := s.db.Query(`SELECT message_id FROM poll_closures WHERE message_id IN (`+ph+`)`, pollIDs...)
+	// 1. Load closures (including final options + optional closing comment)
+	cRows, err := s.db.Query(`
+SELECT message_id, closed_by, COALESCE(final_options_json, '[]'), COALESCE(close_comment, ''), COALESCE(close_comment_ct, ''), COALESCE(close_comment_iv, '')
+FROM poll_closures WHERE message_id IN (`+ph+`)`, pollIDs...)
 	if err != nil {
 		return nil, err
 	}
 	for cRows.Next() {
-		var mid string
-		if err := cRows.Scan(&mid); err == nil {
+		var mid, closedBy, finalJSON, comment, commentCT, commentIV string
+		if err := cRows.Scan(&mid, &closedBy, &finalJSON, &comment, &commentCT, &commentIV); err == nil {
 			if idx, ok := indexByID[mid]; ok {
 				list[idx].PollClosed = true
+				list[idx].PollClosedBy = closedBy
+				list[idx].PollCloseComment = comment
+				list[idx].PollCloseCommentCT = commentCT
+				list[idx].PollCloseCommentIV = commentIV
+				var finals []int
+				if err := json.Unmarshal([]byte(finalJSON), &finals); err == nil && len(finals) > 0 {
+					list[idx].PollFinalOptions = finals
+				}
 			}
 		}
 	}

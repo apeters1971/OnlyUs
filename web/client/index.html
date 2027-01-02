@@ -1814,19 +1814,24 @@
   </dialog>
 
   <!-- MODAL: CREATE GROUP POLL -->
-  <dialog id="poll-dialog" class="modal">
+  <dialog id="poll-dialog" class="modal modal-wide">
     <form id="poll-form" class="modal-card">
       <div class="modal-head">
         <h3>📊 Create Group Poll</h3>
         <button type="button" class="icon-btn xs" data-close-modal>✕</button>
       </div>
-      <p class="muted small">Poll question and choices are end-to-end encrypted inside this group chat.</p>
+      <p class="muted small">Poll question, options, and closing comment are end-to-end encrypted inside this group chat.</p>
+
+      <div class="poll-type-switch" role="tablist" aria-label="Poll Type">
+        <button type="button" class="poll-type-btn active" data-poll-type="text">📝 Text Options</button>
+        <button type="button" class="poll-type-btn" data-poll-type="datetime">📅 Date &amp; Time</button>
+      </div>
 
       <label for="poll-question-input">Question</label>
       <input id="poll-question-input" type="text" maxlength="200" placeholder="e.g. Where should we meet on Friday?" required autocomplete="off" />
 
       <div class="poll-opts-header">
-        <label>Options (2–10)</label>
+        <label id="poll-opts-label">Options (2–10)</label>
         <button type="button" id="btn-poll-add-opt" class="btn ghost xs-btn">+ Add option</button>
       </div>
       <div id="poll-options-list" class="poll-options-editor"></div>
@@ -1846,6 +1851,71 @@
       <div class="modal-actions">
         <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
         <button type="submit" class="btn primary">Send Poll</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: CLOSE POLL (SELECT FINAL RESULT + OPTIONAL COMMENT) -->
+  <dialog id="poll-close-dialog" class="modal">
+    <form id="poll-close-form" class="modal-card">
+      <div class="modal-head">
+        <h3>🏁 Close Poll &amp; Set Final Result</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+      <p id="poll-close-question" class="poll-close-q"></p>
+      <p class="muted small">Optionally select one or several options as the final decision and add a closing comment.</p>
+
+      <label>Final Result Option(s)</label>
+      <div id="poll-close-options" class="poll-close-options"></div>
+
+      <label for="poll-close-comment">Closing Comment (optional)</label>
+      <textarea id="poll-close-comment" rows="3" maxlength="800" placeholder="e.g. Table booked for 19:00 — see you all there!"></textarea>
+
+      <p id="poll-close-err" class="form-error" hidden></p>
+
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
+        <button type="submit" class="btn primary">Close Poll</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: ADD DATE POLL RESULT TO CONNECTED CALENDARS -->
+  <dialog id="poll-cal-dialog" class="modal">
+    <form id="poll-cal-form" class="modal-card">
+      <div class="modal-head">
+        <h3>📅 Add to Calendar</h3>
+        <button type="button" class="icon-btn xs" data-close-modal>✕</button>
+      </div>
+      <p class="muted small">Choose the date(s) and one or several of your connected calendars.</p>
+
+      <label>Date / Time Option(s)</label>
+      <div id="poll-cal-dates" class="poll-cal-check-list"></div>
+
+      <label for="poll-cal-title">Event Title</label>
+      <input id="poll-cal-title" type="text" maxlength="200" required />
+
+      <label for="poll-cal-location">Location (optional)</label>
+      <input id="poll-cal-location" type="text" maxlength="200" placeholder="e.g. Mario's Bistro or Video Call" />
+
+      <label for="poll-cal-notes">Notes (optional)</label>
+      <textarea id="poll-cal-notes" rows="2" maxlength="800" placeholder="Optional event notes…"></textarea>
+
+      <label>Connected Calendars</label>
+      <div id="poll-cal-list" class="poll-cal-check-list"></div>
+
+      <label class="check-row" id="poll-cal-new-row">
+        <input type="checkbox" id="poll-cal-create-new" />
+        <span>Also create &amp; add to local calendar:</span>
+      </label>
+      <input id="poll-cal-new-name" type="text" maxlength="80" placeholder="My Calendar" value="My Calendar" hidden />
+
+      <p id="poll-cal-err" class="form-error" hidden></p>
+
+      <div class="modal-actions">
+        <button type="button" id="btn-poll-cal-ics" class="btn ghost">⬇️ Download .ics</button>
+        <button type="button" class="btn ghost" data-close-modal data-i18n="cancel">Cancel</button>
+        <button type="submit" id="btn-poll-cal-submit" class="btn primary">Add to Calendar</button>
       </div>
     </form>
   </dialog>

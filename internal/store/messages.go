@@ -62,8 +62,13 @@ type Message struct {
 	CreatedAt      time.Time         `json:"createdAt"`
 	Reactions      []Reaction        `json:"reactions"`
 	Receipts       []MessageReceipt  `json:"receipts,omitempty"`
-	PollVotes      []PollVoteSummary `json:"pollVotes,omitempty"`
-	PollClosed     bool              `json:"pollClosed,omitempty"`
+	PollVotes          []PollVoteSummary `json:"pollVotes,omitempty"`
+	PollClosed         bool              `json:"pollClosed,omitempty"`
+	PollFinalOptions   []int             `json:"pollFinalOptions,omitempty"`
+	PollCloseComment   string            `json:"pollCloseComment,omitempty"`
+	PollCloseCommentCT string            `json:"pollCloseCommentCt,omitempty"`
+	PollCloseCommentIV string            `json:"pollCloseCommentIv,omitempty"`
+	PollClosedBy       string            `json:"pollClosedBy,omitempty"`
 }
 
 type AddMessageInput struct {

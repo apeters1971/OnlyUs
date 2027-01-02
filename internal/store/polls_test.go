@@ -124,13 +124,27 @@ func TestGroupPollVoteAndClose(t *testing.T) {
 		t.Fatalf("expected ErrForbidden for non-creator close, got %v", err)
 	}
 
-	// Creator Alice closes poll -> blocks further votes
-	closedMsg, err := st.ClosePoll(grp.ID, msg.ID, alice.ID)
+	// Creator Alice closes poll with multiple final results + optional comment -> blocks further votes
+	closedMsg, err := st.ClosePollWithResult(grp.ID, msg.ID, alice.ID, ClosePollInput{
+		FinalOptions: []int{2, 0, 2},
+		Comment:      "Let's meet on both days!",
+		CommentCT:    "ct-comment-blob",
+		CommentIV:    "iv-comment-12",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !closedMsg.PollClosed {
 		t.Fatalf("expected PollClosed=true")
+	}
+	if closedMsg.PollClosedBy != alice.ID {
+		t.Fatalf("expected PollClosedBy=%s, got %s", alice.ID, closedMsg.PollClosedBy)
+	}
+	if len(closedMsg.PollFinalOptions) != 2 || closedMsg.PollFinalOptions[0] != 0 || closedMsg.PollFinalOptions[1] != 2 {
+		t.Fatalf("expected deduplicated sorted PollFinalOptions [0 2], got %v", closedMsg.PollFinalOptions)
+	}
+	if closedMsg.PollCloseComment != "Let's meet on both days!" || closedMsg.PollCloseCommentCT != "ct-comment-blob" || closedMsg.PollCloseCommentIV != "iv-comment-12" {
+		t.Fatalf("unexpected closing comment fields: %+v", closedMsg)
 	}
 	if _, err := st.VotePoll(grp.ID, msg.ID, bob.ID, 0, false); err == nil {
 		t.Fatalf("expected error voting on closed poll")

@@ -419,6 +419,10 @@ func (s *Store) migrate() error {
 		`ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE users ADD COLUMN email_verify_token TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE users ADD COLUMN email_verify_expires TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE poll_closures ADD COLUMN final_options_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE poll_closures ADD COLUMN close_comment TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE poll_closures ADD COLUMN close_comment_ct TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE poll_closures ADD COLUMN close_comment_iv TEXT NOT NULL DEFAULT ''`,
 	} {
 		_, _ = s.db.Exec(alter)
 	}

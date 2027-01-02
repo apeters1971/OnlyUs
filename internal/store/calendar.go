@@ -168,3 +168,38 @@ func (s *Store) DeleteCalendar(id, userID string) error {
 	}
 	return nil
 }
+
+// AppendCalendarEvents appends one or more raw RFC 5545 VEVENT blocks into a connected calendar's local ICS data.
+// Works for both local (.ics) calendars and subscribed URL calendars (local additions merge seamlessly on read).
+func (s *Store) AppendCalendarEvents(id, userID, veventsBlock string) (CalendarSubscription, error) {
+	cd, err := s.GetCalendarData(id, userID)
+	if err != nil {
+		return CalendarSubscription{}, err
+	}
+	block := strings.TrimSpace(veventsBlock)
+	if block == "" {
+		return cd.CalendarSubscription, nil
+	}
+	cur := strings.TrimSpace(cd.ICSData)
+	var updated string
+	if cur == "" {
+		updated = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//OnlyUs//Poll Calendar//EN\r\n" + block + "\r\nEND:VCALENDAR\r\n"
+	} else {
+		upper := strings.ToUpper(cur)
+		if endIdx := strings.LastIndex(upper, "END:VCALENDAR"); endIdx >= 0 {
+			updated = strings.TrimRight(cur[:endIdx], "\r\n") + "\r\n" + block + "\r\n" + cur[endIdx:] + "\r\n"
+		} else {
+			updated = cur + "\r\n" + block + "\r\nEND:VCALENDAR\r\n"
+		}
+	}
+	if len(updated) > MaxCalendarICSBytes {
+		return CalendarSubscription{}, fmt.Errorf("calendar exceeds 8 MiB limit")
+	}
+	if _, err := s.db.Exec(
+		`UPDATE calendar_subscriptions SET ics_data = ? WHERE id = ? AND user_id = ?`,
+		updated, id, userID,
+	); err != nil {
+		return CalendarSubscription{}, err
+	}
+	return cd.CalendarSubscription, nil
+}
