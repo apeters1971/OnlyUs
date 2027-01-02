@@ -5692,6 +5692,7 @@
         if (v?.userId) uniqueVoters.add(v.userId);
       }
     }
+    const groupSize = Math.max((conv?.members || []).length, uniqueVoters.size);
 
     const card = document.createElement("div");
     card.className = "msg-poll-card";
@@ -5722,9 +5723,7 @@
       const summary = voteMap.get(idx);
       const count = summary ? Number(summary.count || 0) : 0;
       const mine = !!(summary && summary.mine);
-      const pctDenom = allowMultiple
-        ? (uniqueVoters.size > 0 ? uniqueVoters.size : totalVotes)
-        : totalVotes;
+      const pctDenom = groupSize > 0 ? groupSize : (uniqueVoters.size > 0 ? uniqueVoters.size : totalVotes);
       const pct = pctDenom > 0 ? Math.min(100, Math.round((count / pctDenom) * 100)) : 0;
       const isFinalChoice = hasExplicitFinal && finalSet.has(idx);
       const isWinner = closed && !hasExplicitFinal && maxVotes > 0 && count === maxVotes;
@@ -5746,7 +5745,7 @@
       row.innerHTML = `
         <span class="poll-opt-check ${allowMultiple ? "is-multi" : ""}">${isFinalChoice ? "🏆" : (mine ? "✓" : "")}</span>
         <span class="poll-opt-label">${escapeHtml(label)}${isFinalChoice ? `<span class="poll-final-pill">Final Result</span>` : ""}</span>
-        <span class="poll-opt-stats">${count > 0 ? `${count} · ${pct}%` : "0"}</span>
+        <span class="poll-opt-stats">${count > 0 ? `${groupSize > 0 ? `${count}/${groupSize}` : count} · ${pct}%` : "0"}</span>
       `;
       if (isDatePoll && optObj.date) {
         const miniCal = document.createElement("span");
@@ -5814,9 +5813,13 @@
     foot.className = "poll-footer";
     const summarySpan = document.createElement("span");
     if (totalVotes === 0) {
-      summarySpan.textContent = closed ? "No votes cast" : "Tap an option to vote";
+      summarySpan.textContent = closed ? "No votes cast" : (groupSize > 0 ? `0 of ${groupSize} voted` : "Tap an option to vote");
+    } else if (groupSize > 0 && uniqueVoters.size > 0) {
+      summarySpan.textContent = allowMultiple
+        ? `${uniqueVoters.size} of ${groupSize} voted · ${totalVotes} choice${totalVotes === 1 ? "" : "s"}`
+        : `${uniqueVoters.size} of ${groupSize} voted`;
     } else if (allowMultiple && uniqueVoters.size > 0) {
-      summarySpan.textContent = `${totalVotes} vote${totalVotes === 1 ? "" : "s"} · ${uniqueVoters.size} voter${uniqueVoters.size === 1 ? "" : "s"}`;
+      summarySpan.textContent = `${uniqueVoters.size} voter${uniqueVoters.size === 1 ? "" : "s"} · ${totalVotes} choice${totalVotes === 1 ? "" : "s"}`;
     } else {
       summarySpan.textContent = `${totalVotes} vote${totalVotes === 1 ? "" : "s"}`;
     }
@@ -5854,7 +5857,7 @@
       closeBtn.textContent = "Close Poll";
       closeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        openClosePollModal(m, poll, voteMap, totalVotes, maxVotes, uniqueVoters.size);
+        openClosePollModal(m, poll, voteMap, totalVotes, maxVotes, groupSize);
       });
       actionsWrap.appendChild(closeBtn);
     }
@@ -5905,7 +5908,7 @@
 
   let closingPollState = null;
 
-  function openClosePollModal(msg, poll, voteMap, totalVotes, maxVotes, uniqueVotersCount = 0) {
+  function openClosePollModal(msg, poll, voteMap, totalVotes, maxVotes, groupSize = 0) {
     const dlg = $("poll-close-dialog");
     if (!dlg) return;
     closingPollState = { msg, poll };
@@ -5915,10 +5918,7 @@
     const list = $("poll-close-options");
     list.innerHTML = "";
     const options = Array.isArray(poll.options) ? poll.options : [];
-    const allowMultiple = !!poll.allowMultiple;
-    const pctDenom = allowMultiple
-      ? (uniqueVotersCount > 0 ? uniqueVotersCount : totalVotes)
-      : totalVotes;
+    const pctDenom = groupSize > 0 ? groupSize : totalVotes;
     options.forEach((rawOpt, idx) => {
       const optObj = typeof rawOpt === "string" ? { text: rawOpt } : (rawOpt || {});
       const label = optObj.text || formatPollDateOption(optObj);
@@ -5932,7 +5932,7 @@
         <input type="checkbox" value="${idx}" ${precheck ? "checked" : ""} />
         <div class="poll-close-opt-meta">
           <span>${escapeHtml(label)}</span>
-          <span class="poll-close-opt-stats">${count} vote${count === 1 ? "" : "s"}${totalVotes > 0 ? ` · ${pct}%` : ""}</span>
+          <span class="poll-close-opt-stats">${groupSize > 0 ? `${count}/${groupSize}` : `${count} vote${count === 1 ? "" : "s"}`}${pctDenom > 0 ? ` · ${pct}%` : ""}</span>
         </div>
       `;
       list.appendChild(row);
