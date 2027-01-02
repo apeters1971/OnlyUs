@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -98,6 +99,8 @@ func (s *Server) Handler() http.Handler {
 	// Public config & auth
 	mux.HandleFunc("GET /api/config", s.handleConfig)
 	mux.HandleFunc("POST /api/register", s.handleRegister)
+	mux.HandleFunc("GET /api/auth/verify-email", s.handleVerifyEmail)
+	mux.HandleFunc("POST /api/auth/resend-verification", s.handleResendVerification)
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
 
@@ -112,6 +115,11 @@ func (s *Server) Handler() http.Handler {
 
 	// Contacts & Conversations
 	mux.HandleFunc("GET /api/contacts", s.handleContacts)
+	mux.HandleFunc("GET /api/contacts/requests", s.handleListContactRequests)
+	mux.HandleFunc("POST /api/contacts/request-by-email", s.handleRequestContactByEmail)
+	mux.HandleFunc("POST /api/contacts/requests/{id}/respond", s.handleRespondContactRequest)
+	mux.HandleFunc("GET /api/contacts/my-qr", s.handleMyQR)
+	mux.HandleFunc("POST /api/contacts/qr-scan", s.handleQRScan)
 	mux.HandleFunc("GET /api/conversations", s.handleConversations)
 	mux.HandleFunc("POST /api/conversations/dm", s.handleOpenDM)
 	mux.HandleFunc("POST /api/conversations/group", s.handleCreateGroup)
@@ -196,8 +204,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/controller/state", s.handleControllerState)
 	mux.HandleFunc("PATCH /api/controller/settings", s.handleControllerSettings)
 	mux.HandleFunc("POST /api/controller/ai/test", s.handleControllerAITest)
+	mux.HandleFunc("POST /api/controller/smtp/test", s.handleControllerSMTPTest)
 	mux.HandleFunc("POST /api/controller/users", s.handleControllerCreateUser)
 	mux.HandleFunc("PATCH /api/controller/users/{id}", s.handleControllerUpdateUser)
+	mux.HandleFunc("POST /api/controller/users/{id}/verify", s.handleControllerVerifyUser)
 	mux.HandleFunc("DELETE /api/controller/users/{id}", s.handleControllerDeleteUser)
 	mux.HandleFunc("POST /api/controller/demo/send", s.handleControllerDemoSend)
 
@@ -288,6 +298,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	st := s.Store.Settings()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"allowRegistration":   st.AllowRegistration,
+		"publicEndpoint":      st.PublicEndpoint,
 		"demoEnabled":         st.DemoEnabled,
 		"serverTranscribe":    s.transcribeEnabled(),
 		"controllerAiEnabled": st.AIEnabled,
@@ -299,7 +310,8 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
-	if !s.Store.Settings().AllowRegistration {
+	st := s.Store.Settings()
+	if !st.AllowRegistration {
 		writeError(w, http.StatusForbidden, "self-registration is disabled by the controller")
 		return
 	}
@@ -317,16 +329,39 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := s.Store.CreateUser(store.CreateUserInput{
-		Handle:       in.Handle,
-		Nickname:     in.Nickname,
-		Email:        in.Email,
-		Bio:          in.Bio,
-		Password:     in.Password,
-		PublicKeyJWK: in.PublicKeyJWK,
-		KeyBackup:    in.KeyBackup,
+		Handle:          in.Handle,
+		Nickname:        in.Nickname,
+		Email:           in.Email,
+		Bio:             in.Bio,
+		Password:        in.Password,
+		EmailUnverified: st.PublicEndpoint,
+		PublicKeyJWK:    in.PublicKeyJWK,
+		KeyBackup:       in.KeyBackup,
 	})
 	if err != nil {
 		writeStoreError(w, err)
+		return
+	}
+	if st.PublicEndpoint {
+		tok, err := s.Store.CreateEmailVerificationToken(u.ID)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		_, mailErr := s.sendVerificationEmailForUser(r, u, tok)
+		s.notifyUsersChanged()
+		msg := fmt.Sprintf("Verification email sent to %s. Please click the confirmation link to activate your account.", u.Email)
+		emailSent := true
+		if mailErr != nil {
+			emailSent = false
+			msg = fmt.Sprintf("Account created, but verification email could not be sent (%v). Please ask the server administrator to configure SMTP or verify your account.", mailErr)
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"user":                 u,
+			"verificationRequired": true,
+			"emailSent":            emailSent,
+			"message":              msg,
+		})
 		return
 	}
 	tok, err := s.Store.CreateSession(u.ID, false)
@@ -361,6 +396,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
+	if s.Store.Settings().PublicEndpoint && !u.EmailVerified {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "Please verify your email address before signing in. Check your inbox for the confirmation link.",
+			"code":  "email_unverified",
+			"email": u.Email,
+		})
+		return
+	}
 	tok, err := s.Store.CreateSession(u.ID, false)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not create session")
@@ -390,13 +433,16 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		s.Demo.WelcomeUser(u)
 	}
 	online := s.Hub.OnlineMap()
-	convs, _ := s.Store.ListConversationsForUser(u.ID, online)
-	contacts, _ := s.Store.ListContacts(u.ID, s.Store.Settings().DemoEnabled, online)
 	st := s.Store.Settings()
+	convs, _ := s.Store.ListConversationsForUser(u.ID, online)
+	contacts, _ := s.Store.ListContacts(u.ID, st.DemoEnabled, online)
+	incReqs, outReqs, _ := s.Store.ListContactRequests(u.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":                u,
 		"conversations":       convs,
 		"contacts":            contacts,
+		"publicEndpoint":      st.PublicEndpoint,
+		"contactRequests":     map[string]any{"incoming": incReqs, "outgoing": outReqs},
 		"serverTranscribe":    s.transcribeEnabled(),
 		"controllerAiEnabled": st.AIEnabled,
 		"controllerAiModel":   st.AIModel,
@@ -577,6 +623,17 @@ func (s *Server) handleOpenDM(w http.ResponseWriter, r *http.Request) {
 	if err := readJSON(r, &in); err != nil || strings.TrimSpace(in.PeerID) == "" {
 		writeError(w, http.StatusBadRequest, "peerId is required")
 		return
+	}
+	if s.Store.Settings().PublicEndpoint {
+		peer, perr := s.Store.UserByID(in.PeerID)
+		if perr != nil {
+			writeStoreError(w, perr)
+			return
+		}
+		if !peer.IsDemo && !s.Store.AreContactsOrShared(u.ID, peer.ID) {
+			writeError(w, http.StatusForbidden, "add this user by email or QR code before starting a chat")
+			return
+		}
 	}
 	conv, err := s.Store.EnsureDM(u.ID, in.PeerID)
 	if err != nil {
@@ -978,10 +1035,13 @@ func (s *Server) handleControllerState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uCount, cCount, mCount := s.Store.Stats()
+	st := s.Store.Settings()
+	st.SMTPPass = ""
+	st.AIAPIKey = ""
 	writeJSON(w, http.StatusOK, map[string]any{
 		"users":    users,
 		"online":   s.Hub.OnlineMap(),
-		"settings": s.Store.Settings(),
+		"settings": st,
 		"stats": map[string]int{
 			"users":         uCount,
 			"online":        s.Hub.OnlineCount(),
@@ -1011,6 +1071,8 @@ func (s *Server) handleControllerSettings(w http.ResponseWriter, r *http.Request
 		s.Demo.RefreshUser()
 	}
 	s.notifyUsersChanged()
+	updated.SMTPPass = ""
+	updated.AIAPIKey = ""
 	writeJSON(w, http.StatusOK, map[string]any{"settings": updated})
 }
 

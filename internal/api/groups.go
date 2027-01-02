@@ -24,6 +24,17 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
+	if s.Store.Settings().PublicEndpoint {
+		for _, m := range in.Members {
+			if m.UserID == "" || m.UserID == u.ID {
+				continue
+			}
+			if !s.Store.AreContactsOrShared(u.ID, m.UserID) {
+				writeError(w, http.StatusForbidden, "all group members must be accepted contacts on a public endpoint")
+				return
+			}
+		}
+	}
 	online := s.Hub.OnlineMap()
 	conv, err := s.Store.CreateGroup(in.ID, u.ID, in.Title, in.P2POnly, in.Members, online)
 	if err != nil {
@@ -87,6 +98,17 @@ func (s *Server) handleAddGroupMembers(w http.ResponseWriter, r *http.Request) {
 	if err := readJSON(r, &in); err != nil || len(in.Members) == 0 {
 		writeError(w, http.StatusBadRequest, "members are required")
 		return
+	}
+	if s.Store.Settings().PublicEndpoint {
+		for _, m := range in.Members {
+			if m.UserID == "" || m.UserID == u.ID {
+				continue
+			}
+			if !s.Store.AreContactsOrShared(u.ID, m.UserID) {
+				writeError(w, http.StatusForbidden, "added members must be accepted contacts on a public endpoint")
+				return
+			}
+		}
 	}
 	online := s.Hub.OnlineMap()
 	conv, _, err := s.Store.AddGroupMembers(convID, u.ID, in.Members, online)

@@ -101,8 +101,22 @@
     const res = await fetch(path, Object.assign({ credentials: "same-origin" }, opts, { headers }));
     const ct = res.headers.get("content-type") || "";
     const data = ct.includes("application/json") ? await res.json().catch(() => ({})) : {};
-    if (!res.ok) throw new Error(data.error || res.statusText || "Request failed");
+    if (!res.ok) {
+      const err = new Error(data.error || res.statusText || "Request failed");
+      err.status = res.status;
+      err.code = data.code || "";
+      err.data = data;
+      throw err;
+    }
     return data;
+  }
+
+  let contactRequests = { incoming: [], outgoing: [] };
+  let pendingVerifyEmail = "";
+
+  function verifiedShieldHtml(isVerified, small = false) {
+    if (!isVerified) return "";
+    return `<span class="verified-shield${small ? " sm" : ""}" title="Verified in person via QR code" aria-label="Verified in person"><svg viewBox="0 0 24 24" width="${small ? 13 : 14}" height="${small ? 13 : 14}" fill="currentColor"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm-1.06 13.54L7.4 12l1.41-1.41 2.12 2.12 4.24-4.24 1.41 1.41-5.64 5.66z"/></svg></span>`;
   }
 
   function showErr(el, msg) {
@@ -755,6 +769,8 @@
   $("login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     showErr($("login-error"), "");
+    const resendBtn = $("btn-login-resend");
+    if (resendBtn) resendBtn.hidden = true;
     const identifier = $("login-ident").value.trim();
     const password = $("login-pw").value;
     try {
@@ -763,12 +779,33 @@
       await boot();
     } catch (err) {
       showErr($("login-error"), err.message);
+      if (err.code === "email_unverified" && resendBtn) {
+        pendingVerifyEmail = err.data?.email || identifier;
+        resendBtn.hidden = false;
+      }
+    }
+  });
+
+  $("btn-login-resend")?.addEventListener("click", async () => {
+    const email = pendingVerifyEmail || $("login-ident").value.trim();
+    if (!email) return;
+    const btn = $("btn-login-resend");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/auth/resend-verification", { method: "POST", body: JSON.stringify({ email }) });
+      showErr($("login-error"), res.message || "Verification email sent. Please check your inbox.");
+    } catch (err) {
+      showErr($("login-error"), err.message);
+    } finally {
+      btn.disabled = false;
     }
   });
 
   $("register-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     showErr($("reg-error"), "");
+    const vBox = $("verify-pending-box");
+    if (vBox) vBox.hidden = true;
     const nickname = $("reg-nick").value.trim();
     const handle = $("reg-handle").value.trim();
     const email = $("reg-email").value.trim();
@@ -790,9 +827,34 @@
       });
       await DB.saveIdentity(res.user.id, id.pubJwk, id.privJwk);
       lastEnteredPassword = password;
+      if (res.verificationRequired) {
+        pendingVerifyEmail = res.user.email || email;
+        if ($("verify-pending-text")) {
+          $("verify-pending-text").textContent = res.message || "Please check your inbox and click the confirmation link before signing in.";
+        }
+        if (vBox) vBox.hidden = false;
+        return;
+      }
       await boot();
     } catch (err) {
       showErr($("reg-error"), err.message);
+    }
+  });
+
+  $("btn-reg-resend")?.addEventListener("click", async () => {
+    const email = pendingVerifyEmail || $("reg-email").value.trim();
+    if (!email) return;
+    const btn = $("btn-reg-resend");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/auth/resend-verification", { method: "POST", body: JSON.stringify({ email }) });
+      if ($("verify-pending-text")) {
+        $("verify-pending-text").textContent = res.message || "Confirmation email re-sent. Please check your inbox.";
+      }
+    } catch (err) {
+      showErr($("reg-error"), err.message);
+    } finally {
+      btn.disabled = false;
     }
   });
 
@@ -845,6 +907,8 @@
     activeConvId = "";
     activePeer = null;
     messagesByConv.clear();
+    contactRequests = { incoming: [], outgoing: [] };
+    updateContactRequestBadges();
     showAuth("login");
   });
 
@@ -866,10 +930,13 @@
       // Reload fresh state after key upload (so Nova's E2EE welcome message is included!)
       const fresh = await api("/api/me");
       me = fresh.user;
+      config.publicEndpoint = !!fresh.publicEndpoint;
       conversations = fresh.conversations || [];
       contacts = fresh.contacts || [];
+      contactRequests = fresh.contactRequests || { incoming: [], outgoing: [] };
       await decryptConversationPreviews();
       enterApp();
+      updateContactRequestBadges();
       maybePromptBiometricLockOnBoot();
     } catch {
       showAuth("login");
@@ -1363,6 +1430,10 @@
       }
       case "usersChanged": {
         await refreshLists();
+        break;
+      }
+      case "contactRequestsChanged": {
+        await refreshContactRequests();
         break;
       }
       case "conversationUpdated": {
@@ -2323,6 +2394,7 @@
         <div class="conv-top">
           <div class="conv-title-wrap">
             <span class="conv-name">${escapeHtml(convTitle(c))}</span>
+            ${!grp && p.verified ? verifiedShieldHtml(true, true) : ""}
             ${grp ? `<span class="group-tag">${(c.members || []).length}</span>` : ""}
             ${!grp && p.isDemo ? '<span class="demo-tag">Demo</span>' : ""}
             ${c.p2pOnly ? '<span class="p2ponly-tag">P2P</span>' : ""}
@@ -2663,6 +2735,7 @@
               <div class="conv-top">
                 <div class="conv-title-wrap">
                   <span class="conv-name">${escapeHtml(p.nickname)}</span>
+                  ${p.verified ? verifiedShieldHtml(true, true) : ""}
                   ${p.isDemo ? '<span class="demo-tag">Demo</span>' : ""}
                 </div>
                 <span class="conv-time">${p.online || p.isDemo ? I18N.t("online") : I18N.t("offline")}</span>
@@ -3713,6 +3786,13 @@
     activePeer = grp ? null : (conv.peer || null);
     renderConvAvatar($("peer-avatar"), conv, true);
     $("peer-name").textContent = convTitle(conv);
+    if ($("peer-verified-shield")) {
+      $("peer-verified-shield").hidden = grp || !activePeer?.verified;
+    }
+    if ($("btn-verify-peer-qr")) {
+      const canVerify = !grp && !!activePeer && !activePeer.isDemo && !activePeer.verified;
+      $("btn-verify-peer-qr").hidden = !canVerify;
+    }
     $("peer-demo-tag").hidden = grp || !activePeer?.isDemo;
     $("peer-group-tag").hidden = !grp;
     $("peer-p2ponly-tag").hidden = !conv.p2pOnly;
@@ -4224,7 +4304,8 @@
           const sn = document.createElement("div");
           sn.className = "msg-sender-name";
           sn.style.color = senderColor(m.senderId);
-          sn.textContent = m.senderName || who.nickname;
+          const senderVerified = !!(who?.verified || findContact(m.senderId)?.verified);
+          sn.innerHTML = escapeHtml(m.senderName || who.nickname) + verifiedShieldHtml(senderVerified, true);
           bubble.appendChild(sn);
         }
 
@@ -7184,7 +7265,7 @@
       row.innerHTML = `
         <div class="avatar sm"></div>
         <div class="member-pick-meta">
-          <strong>${escapeHtml(m.nickname)}${isMe ? " (You)" : ""}</strong>
+          <strong>${escapeHtml(m.nickname)}${!isMe && m.verified ? verifiedShieldHtml(true, true) : ""}${isMe ? " (You)" : ""}</strong>
           <small>@${escapeHtml(m.handle)}${m.online || m.isDemo || isMe ? " · Online" : " · Offline"}</small>
         </div>
         <div class="gi-member-badges">
@@ -12303,6 +12384,391 @@ code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;font-si
       ensureLocationMap();
       locationMap?.setStyle(style);
     });
+  });
+
+  // ===========================================================================
+  // CONTACTS, EMAIL REQUESTS & IN-PERSON QR VERIFICATION (SHIELD BADGE)
+  // ===========================================================================
+  let qrCamStream = null;
+  let qrScanRaf = 0;
+  let qrScanBusy = false;
+  let myQrCachedPayload = "";
+
+  function updateContactRequestBadges() {
+    const incoming = contactRequests?.incoming || [];
+    const n = incoming.length;
+    const hdrBadge = $("req-header-badge");
+    if (hdrBadge) {
+      hdrBadge.textContent = n > 99 ? "99+" : String(n);
+      hdrBadge.hidden = n === 0;
+    }
+    const tabBadge = $("cqr-req-count");
+    if (tabBadge) {
+      tabBadge.textContent = String(n);
+      tabBadge.hidden = n === 0;
+    }
+    const banner = $("contact-req-banner");
+    const bannerText = $("contact-req-banner-text");
+    if (banner && bannerText) {
+      if (n > 0) {
+        bannerText.textContent = n === 1
+          ? `1 incoming contact request (${incoming[0].nickname || incoming[0].handle || "User"})`
+          : `${n} incoming contact requests`;
+        banner.hidden = false;
+      } else {
+        banner.hidden = true;
+      }
+    }
+  }
+
+  async function refreshContactRequests() {
+    try {
+      const res = await api("/api/contacts/requests");
+      contactRequests = {
+        incoming: res.incoming || [],
+        outgoing: res.outgoing || [],
+      };
+      updateContactRequestBadges();
+      if ($("contacts-qr-dialog")?.open) {
+        renderContactRequestsLists();
+      }
+    } catch {}
+  }
+
+  function renderContactRequestsLists() {
+    const incList = $("cqr-incoming-list");
+    const outList = $("cqr-outgoing-list");
+    if (!incList || !outList) return;
+
+    const incoming = contactRequests?.incoming || [];
+    const outgoing = contactRequests?.outgoing || [];
+
+    incList.innerHTML = "";
+    if (!incoming.length) {
+      incList.innerHTML = '<div class="cqr-empty">No incoming contact requests.</div>';
+    } else {
+      for (const req of incoming) {
+        const u = {
+          id: req.userId,
+          nickname: req.nickname,
+          handle: req.handle,
+          hasPhoto: req.hasPhoto,
+          photoUpdatedAt: req.photoUpdatedAt,
+        };
+        const row = document.createElement("div");
+        row.className = "cqr-req-row";
+        row.innerHTML = `
+          <div class="avatar sm"></div>
+          <div class="cqr-req-meta">
+            <strong>${escapeHtml(u.nickname || u.handle || "User")}</strong>
+            <span>@${escapeHtml(u.handle || "")}</span>
+          </div>
+          <div class="cqr-req-actions">
+            <button type="button" class="btn primary sm" data-act="accept">Accept</button>
+            <button type="button" class="btn ghost sm" data-act="ignore">Ignore</button>
+          </div>
+        `;
+        renderAvatar(row.querySelector(".avatar"), u, false);
+        row.querySelector('[data-act="accept"]').addEventListener("click", () => respondToContactRequest(req.id, true, row));
+        row.querySelector('[data-act="ignore"]').addEventListener("click", () => respondToContactRequest(req.id, false, row));
+        incList.appendChild(row);
+      }
+    }
+
+    outList.innerHTML = "";
+    if (!outgoing.length) {
+      outList.innerHTML = '<div class="cqr-empty">No pending sent requests.</div>';
+    } else {
+      for (const req of outgoing) {
+        const u = {
+          id: req.userId,
+          nickname: req.nickname,
+          handle: req.handle,
+          hasPhoto: req.hasPhoto,
+          photoUpdatedAt: req.photoUpdatedAt,
+        };
+        const row = document.createElement("div");
+        row.className = "cqr-req-row";
+        row.innerHTML = `
+          <div class="avatar sm"></div>
+          <div class="cqr-req-meta">
+            <strong>${escapeHtml(u.nickname || u.handle || "User")}</strong>
+            <span>@${escapeHtml(u.handle || "")} · Waiting for approval</span>
+          </div>
+        `;
+        renderAvatar(row.querySelector(".avatar"), u, false);
+        outList.appendChild(row);
+      }
+    }
+  }
+
+  async function respondToContactRequest(reqId, accept, rowEl) {
+    if (rowEl) rowEl.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    try {
+      const res = await api(`/api/contacts/requests/${encodeURIComponent(reqId)}/respond`, {
+        method: "POST",
+        body: JSON.stringify({ accept }),
+      });
+      await Promise.all([refreshContactRequests(), refreshLists()]);
+      if (accept) {
+        showToast("Contact request accepted");
+        if (res.conversation?.id) {
+          $("contacts-qr-dialog")?.close();
+          await openConversation(res.conversation.id);
+        }
+      } else {
+        showToast("Request ignored");
+      }
+    } catch (err) {
+      showErr($("cqr-email-err"), err.message);
+      if (rowEl) rowEl.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    }
+  }
+
+  function formatFingerprintGroups(fp) {
+    const clean = String(fp || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+    if (!clean) return "";
+    return clean.match(/.{1,4}/g).join(" · ");
+  }
+
+  async function loadMyQrCode() {
+    const canvas = $("cqr-canvas");
+    if (!canvas) return;
+    try {
+      const res = await api("/api/contacts/my-qr");
+      myQrCachedPayload = res.qrText || "";
+      if ($("cqr-my-name")) $("cqr-my-name").textContent = res.nickname || me?.nickname || "OnlyUs";
+      if ($("cqr-my-handle")) $("cqr-my-handle").textContent = "@" + (res.handle || me?.handle || "");
+      if ($("cqr-my-fp")) {
+        $("cqr-my-fp").textContent = res.fingerprint
+          ? "🔑 " + formatFingerprintGroups(res.fingerprint)
+          : "🔑 Pending key sync";
+      }
+      if (window.ONLYUS_QR && myQrCachedPayload) {
+        window.ONLYUS_QR.renderToCanvas(canvas, myQrCachedPayload, { size: 240, quiet: 4 });
+      }
+    } catch (err) {
+      showToast(err.message || "Could not load QR code");
+    }
+  }
+
+  function stopQrCamera() {
+    if (qrScanRaf) {
+      cancelAnimationFrame(qrScanRaf);
+      qrScanRaf = 0;
+    }
+    if (qrCamStream) {
+      try { qrCamStream.getTracks().forEach((t) => t.stop()); } catch {}
+      qrCamStream = null;
+    }
+    const video = $("cqr-video");
+    if (video) {
+      video.srcObject = null;
+      video.hidden = true;
+    }
+    if ($("btn-cqr-start-cam")) $("btn-cqr-start-cam").hidden = false;
+    if ($("btn-cqr-stop-cam")) $("btn-cqr-stop-cam").hidden = true;
+  }
+
+  async function submitQrPayload(rawPayload) {
+    const qrText = String(rawPayload || "").trim();
+    if (!qrText || qrScanBusy) return;
+    qrScanBusy = true;
+    showErr($("cqr-scan-err"), "");
+    if ($("cqr-scan-ok")) $("cqr-scan-ok").hidden = true;
+    try {
+      const res = await api("/api/contacts/qr-scan", {
+        method: "POST",
+        body: JSON.stringify({ qrText }),
+      });
+      stopQrCamera();
+      await Promise.all([refreshLists(), refreshContactRequests()]);
+      const name = res.user?.nickname || "Contact";
+      const msg = `🛡️ Verified ${name} in person`;
+      if ($("cqr-scan-ok")) {
+        $("cqr-scan-ok").textContent = msg;
+        $("cqr-scan-ok").hidden = false;
+      }
+      if ($("cqr-manual-input")) $("cqr-manual-input").value = "";
+      showToast(msg);
+      if (res.conversation?.id) {
+        setTimeout(async () => {
+          $("contacts-qr-dialog")?.close();
+          await openConversation(res.conversation.id);
+        }, 550);
+      }
+    } catch (err) {
+      showErr($("cqr-scan-err"), err.message || "Invalid QR code");
+    } finally {
+      qrScanBusy = false;
+    }
+  }
+
+  async function startQrCamera() {
+    showErr($("cqr-scan-err"), "");
+    if ($("cqr-scan-ok")) $("cqr-scan-ok").hidden = true;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showErr($("cqr-scan-err"), "Camera access is unavailable in this browser. Use Scan from Photo or paste the QR code text below.");
+      return;
+    }
+    if (!("BarcodeDetector" in window)) {
+      showErr($("cqr-scan-err"), "Live QR scanning requires a browser with BarcodeDetector (Chrome/Edge/Android). You can paste the user’s QR code text below instead.");
+      return;
+    }
+    let detector;
+    try {
+      detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+    } catch {
+      showErr($("cqr-scan-err"), "QR detector unavailable in this browser. Paste the QR code text below.");
+      return;
+    }
+    try {
+      qrCamStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+      const video = $("cqr-video");
+      video.srcObject = qrCamStream;
+      video.hidden = false;
+      await video.play();
+      if ($("btn-cqr-start-cam")) $("btn-cqr-start-cam").hidden = true;
+      if ($("btn-cqr-stop-cam")) $("btn-cqr-stop-cam").hidden = false;
+
+      let lastTick = 0;
+      const scanLoop = async (ts) => {
+        if (!qrCamStream) return;
+        if (ts - lastTick >= 220 && video.readyState >= 2 && !qrScanBusy) {
+          lastTick = ts;
+          try {
+            const codes = await detector.detect(video);
+            for (const c of codes) {
+              if (c.rawValue && c.rawValue.includes("onlyus://contact")) {
+                await submitQrPayload(c.rawValue);
+                return;
+              }
+            }
+          } catch {}
+        }
+        if (qrCamStream) qrScanRaf = requestAnimationFrame(scanLoop);
+      };
+      qrScanRaf = requestAnimationFrame(scanLoop);
+    } catch (err) {
+      stopQrCamera();
+      showErr($("cqr-scan-err"), "Could not start camera: " + (err.message || "permission denied"));
+    }
+  }
+
+  function switchContactsQrTab(tabName) {
+    if (tabName !== "scan") stopQrCamera();
+    document.querySelectorAll(".cqr-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.cqrTab === tabName);
+    });
+    if ($("cqr-panel-requests")) $("cqr-panel-requests").hidden = tabName !== "requests";
+    if ($("cqr-panel-scan")) $("cqr-panel-scan").hidden = tabName !== "scan";
+    if ($("cqr-panel-myqr")) $("cqr-panel-myqr").hidden = tabName !== "myqr";
+    if (tabName === "requests") {
+      refreshContactRequests();
+    } else if (tabName === "myqr") {
+      loadMyQrCode();
+    }
+  }
+
+  function openContactsQrDialog(initialTab = "requests") {
+    const dlg = $("contacts-qr-dialog");
+    if (!dlg) return;
+    showErr($("cqr-email-err"), "");
+    showErr($("cqr-scan-err"), "");
+    if ($("cqr-email-ok")) $("cqr-email-ok").hidden = true;
+    if ($("cqr-scan-ok")) $("cqr-scan-ok").hidden = true;
+    if (!dlg.open) dlg.showModal();
+    switchContactsQrTab(initialTab);
+  }
+
+  $("btn-contacts-qr")?.addEventListener("click", () => openContactsQrDialog("requests"));
+  $("contact-req-banner")?.addEventListener("click", () => openContactsQrDialog("requests"));
+  $("btn-verify-peer-qr")?.addEventListener("click", () => openContactsQrDialog("scan"));
+
+  $("contacts-qr-dialog")?.addEventListener("close", () => stopQrCamera());
+
+  document.querySelectorAll(".cqr-tab").forEach((btn) => {
+    btn.addEventListener("click", () => switchContactsQrTab(btn.dataset.cqrTab || "requests"));
+  });
+
+  $("cqr-email-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showErr($("cqr-email-err"), "");
+    if ($("cqr-email-ok")) $("cqr-email-ok").hidden = true;
+    const email = ($("cqr-email-input")?.value || "").trim();
+    if (!email) return;
+    try {
+      const res = await api("/api/contacts/request-by-email", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      });
+      if ($("cqr-email-input")) $("cqr-email-input").value = "";
+      if ($("cqr-email-ok")) {
+        $("cqr-email-ok").textContent = res.autoAccepted
+          ? `Connected with ${res.request?.nickname || "contact"}!`
+          : `Contact request sent to ${res.request?.nickname || email}.`;
+        $("cqr-email-ok").hidden = false;
+      }
+      await Promise.all([refreshContactRequests(), refreshLists()]);
+      if (res.autoAccepted) {
+        showToast(`Connected with ${res.request?.nickname || "contact"}!`);
+        if (res.conversation?.id) {
+          $("contacts-qr-dialog")?.close();
+          await openConversation(res.conversation.id);
+        }
+      }
+    } catch (err) {
+      showErr($("cqr-email-err"), err.message || "Could not send request");
+    }
+  });
+
+  $("btn-cqr-start-cam")?.addEventListener("click", () => startQrCamera());
+  $("btn-cqr-stop-cam")?.addEventListener("click", () => stopQrCamera());
+
+  $("cqr-file-input")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    showErr($("cqr-scan-err"), "");
+    if (!("BarcodeDetector" in window)) {
+      showErr($("cqr-scan-err"), "Image QR decoding requires BarcodeDetector in this browser. Paste the QR code text below instead.");
+      return;
+    }
+    try {
+      const bmp = await createImageBitmap(file);
+      const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+      const codes = await detector.detect(bmp);
+      if (bmp.close) bmp.close();
+      const match = codes.find((c) => c.rawValue && c.rawValue.includes("onlyus://contact"));
+      if (!match) {
+        showErr($("cqr-scan-err"), "No OnlyUs QR code found in that image.");
+        return;
+      }
+      await submitQrPayload(match.rawValue);
+    } catch (err) {
+      showErr($("cqr-scan-err"), "Could not scan image: " + (err.message || "error"));
+    }
+  });
+
+  $("cqr-manual-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const val = ($("cqr-manual-input")?.value || "").trim();
+    if (!val) return;
+    await submitQrPayload(val);
+  });
+
+  $("btn-cqr-copy")?.addEventListener("click", async () => {
+    if (!myQrCachedPayload) await loadMyQrCode();
+    if (!myQrCachedPayload) return;
+    try {
+      await navigator.clipboard.writeText(myQrCachedPayload);
+      showToast("QR code copied to clipboard");
+    } catch {
+      showToast(myQrCachedPayload);
+    }
   });
 
   // --- Init ---

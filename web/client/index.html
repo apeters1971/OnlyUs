@@ -66,6 +66,7 @@
         <input id="login-pw" type="password" required autocomplete="current-password" />
         <button type="submit" class="btn primary full" data-i18n="enter">Continue</button>
         <p id="login-error" class="form-error" hidden></p>
+        <button type="button" id="btn-login-resend" class="btn ghost full" hidden>📧 Resend Verification Email</button>
         <div class="gate-footer-links">
           <button type="button" id="btn-to-register" class="btn ghost full" data-i18n="switchToRegister">New here? Create an account</button>
           <button type="button" class="btn ghost full install-open" data-i18n="addApp">Add App</button>
@@ -85,6 +86,11 @@
         <input id="reg-pw" type="password" required minlength="6" autocomplete="new-password" />
         <button type="submit" class="btn primary full" data-i18n="createAccount">Create encrypted account</button>
         <p id="reg-error" class="form-error" hidden></p>
+        <div id="verify-pending-box" class="verify-pending-box" hidden>
+          <strong>📧 Confirm your email address</strong>
+          <p id="verify-pending-text" class="muted small"></p>
+          <button type="button" id="btn-reg-resend" class="btn ghost full">Resend confirmation email</button>
+        </div>
         <div class="gate-footer-links">
           <button type="button" id="btn-to-login" class="btn ghost full" data-i18n="switchToLogin">Already have an account? Sign in</button>
         </div>
@@ -202,6 +208,10 @@
           </div>
         </button>
         <div class="sidebar-actions">
+          <button type="button" id="btn-contacts-qr" class="icon-btn contacts-qr-btn" aria-label="Add Contact &amp; QR Verification" title="Add Contact (Email / QR) &amp; Requests">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM19 19h2v2h-2z"/></svg>
+            <span id="req-header-badge" class="req-header-badge" hidden>0</span>
+          </button>
           <button type="button" id="btn-new-group" class="icon-btn group-new-btn" aria-label="New Group" data-i18n-title="newGroup" title="New Group">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
           </button>
@@ -262,6 +272,12 @@
             <span>New Folder</span>
           </button>
         </div>
+
+        <button type="button" id="contact-req-banner" class="contact-req-banner" hidden>
+          <span class="crb-dot"></span>
+          <span id="contact-req-banner-text">Contact requests</span>
+          <span class="crb-cta">Review →</span>
+        </button>
 
         <div id="chat-list" class="list-pane"></div>
       </div>
@@ -768,6 +784,9 @@
             <div class="peer-info">
               <div class="peer-name-row">
                 <strong id="peer-name">Contact</strong>
+                <span id="peer-verified-shield" class="verified-shield" hidden title="Verified in person via QR code" aria-label="Verified in person">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm-1.06 13.54L7.4 12l1.41-1.41 2.12 2.12 4.24-4.24 1.41 1.41-5.64 5.66z"/></svg>
+                </span>
                 <span id="peer-demo-tag" class="demo-tag" hidden>Demo</span>
                 <span id="peer-group-tag" class="group-tag" hidden>Group</span>
                 <span id="peer-p2ponly-tag" class="p2ponly-tag" hidden>🛡️ P2P-Only</span>
@@ -783,6 +802,9 @@
           </button>
 
           <div class="header-call-actions">
+            <button type="button" id="btn-verify-peer-qr" class="icon-btn" hidden aria-label="Verify contact in person via QR" title="Verify contact in person (Scan QR)">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+            </button>
             <button type="button" id="btn-fav-chat" class="icon-btn fav-header-btn" aria-label="Favorite chat" data-i18n-title="starChat" title="Star favorite chat">
               ☆
             </button>
@@ -1523,6 +1545,92 @@
     </form>
   </dialog>
 
+  <!-- MODAL: ADD CONTACTS, REQUESTS & IN-PERSON QR VERIFICATION -->
+  <dialog id="contacts-qr-dialog" class="modal modal-wide">
+    <div class="modal-card cqr-card">
+      <div class="modal-head">
+        <h3>Contacts &amp; In-Person Verification</h3>
+        <button type="button" class="icon-btn xs" data-close-modal aria-label="Close">✕</button>
+      </div>
+
+      <div class="cqr-tabs" role="tablist">
+        <button type="button" class="cqr-tab active" data-cqr-tab="requests">
+          <span>✉️ Email &amp; Requests</span>
+          <span id="cqr-req-count" class="badge" hidden>0</span>
+        </button>
+        <button type="button" class="cqr-tab" data-cqr-tab="scan">📷 Scan QR (Add / Verify)</button>
+        <button type="button" class="cqr-tab" data-cqr-tab="myqr">🪪 My QR Code</button>
+      </div>
+
+      <!-- TAB 1: ADD BY EMAIL & INCOMING/OUTGOING REQUESTS -->
+      <div id="cqr-panel-requests" class="cqr-panel">
+        <form id="cqr-email-form" class="cqr-email-form">
+          <label for="cqr-email-input">Add Contact by Registration Email</label>
+          <div class="cqr-email-row">
+            <input id="cqr-email-input" type="email" required placeholder="friend@example.com" autocomplete="off" />
+            <button type="submit" class="btn primary">Send Request</button>
+          </div>
+          <p class="muted small">They will receive a request that they can accept or ignore.</p>
+          <p id="cqr-email-ok" class="form-ok" hidden></p>
+          <p id="cqr-email-err" class="form-error" hidden></p>
+        </form>
+
+        <div class="cqr-section">
+          <div class="cqr-sec-title">Incoming Contact Requests</div>
+          <div id="cqr-incoming-list" class="cqr-req-list"></div>
+        </div>
+
+        <div class="cqr-section">
+          <div class="cqr-sec-title">Pending Sent Requests</div>
+          <div id="cqr-outgoing-list" class="cqr-req-list"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: SCAN QR CODE IN PERSON -->
+      <div id="cqr-panel-scan" class="cqr-panel" hidden>
+        <p class="muted small">Scan another person’s OnlyUs QR code in person to immediately add them as a contact and verify their identity with a 🛡️ shield badge (also works for existing chats).</p>
+        <div class="cqr-scanner-wrap">
+          <video id="cqr-video" class="cqr-video" playsinline muted hidden></video>
+          <div id="cqr-cam-placeholder" class="cqr-cam-placeholder">
+            <button type="button" id="btn-cqr-start-cam" class="btn primary">📷 Start Camera Scanner</button>
+            <button type="button" id="btn-cqr-stop-cam" class="btn ghost" hidden>Stop Camera</button>
+            <label class="btn ghost cqr-file-btn">
+              🖼️ Scan from Photo
+              <input id="cqr-file-input" type="file" accept="image/*" hidden />
+            </label>
+          </div>
+        </div>
+        <form id="cqr-manual-form" class="cqr-manual-form">
+          <label for="cqr-manual-input">Or paste OnlyUs QR code</label>
+          <div class="cqr-email-row">
+            <input id="cqr-manual-input" type="text" placeholder="onlyus://contact?u=..." autocomplete="off" />
+            <button type="submit" class="btn primary">Add &amp; Verify</button>
+          </div>
+        </form>
+        <p id="cqr-scan-ok" class="form-ok" hidden></p>
+        <p id="cqr-scan-err" class="form-error" hidden></p>
+      </div>
+
+      <!-- TAB 3: MY QR CODE -->
+      <div id="cqr-panel-myqr" class="cqr-panel" hidden>
+        <div class="cqr-myqr-box">
+          <div class="cqr-canvas-frame">
+            <canvas id="cqr-canvas" width="240" height="240"></canvas>
+          </div>
+          <strong id="cqr-my-name">OnlyUs User</strong>
+          <span id="cqr-my-handle" class="muted small">@handle</span>
+          <div id="cqr-my-fp" class="cqr-fp-pill" title="E2EE Public Key Fingerprint"></div>
+          <p class="muted small">Show this QR code in person so someone can add you instantly or verify your E2EE identity.</p>
+          <button type="button" id="btn-cqr-copy" class="btn ghost">📋 Copy QR Code Text</button>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" data-close-modal>Close</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- MODAL: ONLYUS CHANGELOG -->
   <dialog id="changelog-dialog" class="modal modal-wide">
     <div class="modal-card changelog-card">
@@ -1541,6 +1649,15 @@
         <article class="changelog-item is-latest">
           <div class="changelog-meta">
             <span class="changelog-badge latest">Latest</span>
+            <span class="changelog-tag">Privacy &amp; Trust</span>
+            <span class="changelog-date">Jan 2027</span>
+          </div>
+          <h4>Public Endpoint Mode, Email Verification, Contact Requests &amp; QR Verification Shields</h4>
+          <p>Controllers can now switch an endpoint to Public Endpoint mode (closed by default): registered users are hidden from one another until added via registration email request (Accept / Ignore) or in-person QR code scan, and new signups confirm ownership of their email via a verification link. Scanning a user’s QR code in person also cryptographically verifies their E2EE key — even for existing chats — displaying a verified shield badge next to their name.</p>
+        </article>
+
+        <article class="changelog-item">
+          <div class="changelog-meta">
             <span class="changelog-tag">Ephemeral</span>
             <span class="changelog-date">Jan 2027</span>
           </div>
@@ -2192,6 +2309,7 @@
   <script src="/static/email.js"></script>
   <script src="/static/backup.js"></script>
   <script src="/static/map.js"></script>
+  <script src="/static/qr.js"></script>
   <script src="/static/ai.js"></script>
   <script src="/static/emojis.js"></script>
   <script src="/static/app.js"></script>

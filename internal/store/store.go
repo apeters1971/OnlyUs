@@ -38,6 +38,7 @@ type User struct {
 	Email              string     `json:"email"`
 	Bio                string     `json:"bio"`
 	IsDemo             bool       `json:"isDemo,omitempty"`
+	EmailVerified      bool       `json:"emailVerified"`
 	HasPhoto           bool       `json:"hasPhoto"`
 	PhotoUpdatedAt     *time.Time `json:"photoUpdatedAt,omitempty"`
 	PublicKeyJWK       string     `json:"publicKeyJwk,omitempty"`
@@ -53,6 +54,7 @@ type Contact struct {
 	Nickname       string     `json:"nickname"`
 	Bio            string     `json:"bio"`
 	IsDemo         bool       `json:"isDemo,omitempty"`
+	Verified       bool       `json:"verified,omitempty"`
 	HasPhoto       bool       `json:"hasPhoto"`
 	PhotoUpdatedAt *time.Time `json:"photoUpdatedAt,omitempty"`
 	PublicKeyJWK   string     `json:"publicKeyJwk,omitempty"`
@@ -62,6 +64,15 @@ type Contact struct {
 
 type Settings struct {
 	AllowRegistration bool   `json:"allowRegistration"`
+	PublicEndpoint    bool   `json:"publicEndpoint"`
+	PublicBaseURL     string `json:"publicBaseUrl"`
+	SMTPHost          string `json:"smtpHost"`
+	SMTPPort          int    `json:"smtpPort"`
+	SMTPUser          string `json:"smtpUser"`
+	SMTPPass          string `json:"smtpPass,omitempty"`
+	SMTPFrom          string `json:"smtpFrom"`
+	SMTPTLS           bool   `json:"smtpTls"`
+	SMTPConfigured    bool   `json:"smtpConfigured"`
 	DemoEnabled       bool   `json:"demoEnabled"`
 	DemoName          string `json:"demoName"`
 	DemoBio           string `json:"demoBio"`
@@ -363,13 +374,37 @@ func (s *Store) migrate() error {
 			closed_by TEXT NOT NULL,
 			closed_at TEXT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS contact_requests (
+			id TEXT PRIMARY KEY,
+			from_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			to_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			status TEXT NOT NULL DEFAULT 'pending',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			UNIQUE(from_user_id, to_user_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_contact_req_to ON contact_requests(to_user_id, status)`,
+		`CREATE TABLE IF NOT EXISTS user_contacts (
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			contact_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			via TEXT NOT NULL DEFAULT 'email',
+			created_at TEXT NOT NULL,
+			PRIMARY KEY(user_id, contact_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS user_verifications (
+			verifier_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			target_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			fingerprint TEXT NOT NULL DEFAULT '',
+			verified_at TEXT NOT NULL,
+			PRIMARY KEY(verifier_id, target_id)
+		)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
-	// Idempotent column migrations for E2EE group keys, P2P-only mode, & ephemeral attachments.
+	// Idempotent column migrations for E2EE group keys, P2P-only mode, ephemeral attachments, & public email verification.
 	for _, alter := range []string{
 		`ALTER TABLE conversations ADD COLUMN p2p_only INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE conversation_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member'`,
@@ -381,6 +416,9 @@ func (s *Store) migrate() error {
 		`ALTER TABLE messages ADD COLUMN media_ttl TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE messages ADD COLUMN media_expires_at TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE messages ADD COLUMN media_gone INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE users ADD COLUMN email_verify_token TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN email_verify_expires TEXT NOT NULL DEFAULT ''`,
 	} {
 		_, _ = s.db.Exec(alter)
 	}
@@ -472,8 +510,25 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
 }
 
 func (s *Store) Settings() Settings {
+	smtpPort := 587
+	if rawPort := strings.TrimSpace(s.GetSetting("smtp_port", "587")); rawPort != "" {
+		if p, err := fmt.Sscanf(rawPort, "%d", &smtpPort); p != 1 || err != nil || smtpPort <= 0 || smtpPort > 65535 {
+			smtpPort = 587
+		}
+	}
+	smtpHost := strings.TrimSpace(s.GetSetting("smtp_host", ""))
+	smtpFrom := strings.TrimSpace(s.GetSetting("smtp_from", ""))
 	return Settings{
 		AllowRegistration: s.GetSetting("allow_registration", "true") != "false",
+		PublicEndpoint:    s.GetSetting("public_endpoint", "false") == "true",
+		PublicBaseURL:     strings.TrimSpace(s.GetSetting("public_base_url", "")),
+		SMTPHost:          smtpHost,
+		SMTPPort:          smtpPort,
+		SMTPUser:          strings.TrimSpace(s.GetSetting("smtp_user", "")),
+		SMTPPass:          s.GetSetting("smtp_pass", ""),
+		SMTPFrom:          smtpFrom,
+		SMTPTLS:           s.GetSetting("smtp_tls", "false") == "true",
+		SMTPConfigured:    smtpHost != "" && smtpFrom != "",
 		DemoEnabled:       s.GetSetting("demo_enabled", "true") != "false",
 		DemoName:          s.GetSetting("demo_name", "Nova · Demo"),
 		DemoBio:           s.GetSetting("demo_bio", "Automated Go controller companion · E2EE active"),
@@ -488,6 +543,18 @@ func (s *Store) UpdateSettings(in Settings) (Settings, error) {
 	allow := "false"
 	if in.AllowRegistration {
 		allow = "true"
+	}
+	pubEP := "false"
+	if in.PublicEndpoint {
+		pubEP = "true"
+	}
+	smtpTLS := "false"
+	if in.SMTPTLS {
+		smtpTLS = "true"
+	}
+	smtpPort := in.SMTPPort
+	if smtpPort <= 0 || smtpPort > 65535 {
+		smtpPort = 587
 	}
 	demoOn := "false"
 	if in.DemoEnabled {
@@ -515,6 +582,13 @@ func (s *Store) UpdateSettings(in Settings) (Settings, error) {
 	}
 	for k, v := range map[string]string{
 		"allow_registration": allow,
+		"public_endpoint":    pubEP,
+		"public_base_url":    strings.TrimRight(strings.TrimSpace(in.PublicBaseURL), "/"),
+		"smtp_host":          strings.TrimSpace(in.SMTPHost),
+		"smtp_port":          fmt.Sprintf("%d", smtpPort),
+		"smtp_user":          strings.TrimSpace(in.SMTPUser),
+		"smtp_from":          strings.TrimSpace(in.SMTPFrom),
+		"smtp_tls":           smtpTLS,
 		"demo_enabled":       demoOn,
 		"demo_name":          name,
 		"demo_bio":           bio,
@@ -523,6 +597,15 @@ func (s *Store) UpdateSettings(in Settings) (Settings, error) {
 		"ai_model":           aiModel,
 	} {
 		if err := s.SetSetting(k, v); err != nil {
+			return Settings{}, err
+		}
+	}
+	if in.SMTPPass == "__CLEAR__" {
+		if err := s.SetSetting("smtp_pass", ""); err != nil {
+			return Settings{}, err
+		}
+	} else if strings.TrimSpace(in.SMTPPass) != "" {
+		if err := s.SetSetting("smtp_pass", strings.TrimSpace(in.SMTPPass)); err != nil {
 			return Settings{}, err
 		}
 	}
@@ -549,6 +632,7 @@ type CreateUserInput struct {
 	Password           string
 	MustChangePassword bool
 	IsDemo             bool
+	EmailUnverified    bool
 	PublicKeyJWK       string
 	KeyBackup          string
 }
@@ -598,14 +682,18 @@ func (s *Store) CreateUser(in CreateUserInput) (User, error) {
 	if in.IsDemo {
 		isDemo = 1
 	}
+	emailVerified := 1
+	if in.EmailUnverified && !in.IsDemo {
+		emailVerified = 0
+	}
 	keyUpdated := ""
 	if strings.TrimSpace(in.PublicKeyJWK) != "" {
 		keyUpdated = fmtTime(ts)
 	}
 	_, err = s.db.Exec(`
-INSERT INTO users(id, handle, nickname, email, bio, password_hash, must_change_password, is_demo, public_key_jwk, key_backup, key_updated_at, created_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		id, handle, nickname, email, strings.TrimSpace(in.Bio), string(hash), mustChange, isDemo,
+INSERT INTO users(id, handle, nickname, email, bio, password_hash, must_change_password, is_demo, email_verified, public_key_jwk, key_backup, key_updated_at, created_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		id, handle, nickname, email, strings.TrimSpace(in.Bio), string(hash), mustChange, isDemo, emailVerified,
 		strings.TrimSpace(in.PublicKeyJWK), strings.TrimSpace(in.KeyBackup), keyUpdated, fmtTime(ts),
 	)
 	if err != nil {
@@ -783,7 +871,7 @@ func (s *Store) TouchLastSeen(userID string) error {
 
 func (s *Store) UserByID(id string) (User, error) {
 	row := s.db.QueryRow(`
-SELECT u.id, u.handle, u.nickname, u.email, u.bio, u.must_change_password, u.is_demo,
+SELECT u.id, u.handle, u.nickname, u.email, u.bio, u.must_change_password, u.is_demo, u.email_verified,
        u.public_key_jwk, u.key_backup, u.created_at, u.last_seen_at, p.updated_at
 FROM users u
 LEFT JOIN user_photos p ON p.user_id = u.id
@@ -795,9 +883,27 @@ WHERE u.id=?`, id)
 	return u, err
 }
 
+func (s *Store) UserByEmail(email string) (User, error) {
+	e := normalizeEmail(email)
+	if e == "" {
+		return User{}, ErrNotFound
+	}
+	row := s.db.QueryRow(`
+SELECT u.id, u.handle, u.nickname, u.email, u.bio, u.must_change_password, u.is_demo, u.email_verified,
+       u.public_key_jwk, u.key_backup, u.created_at, u.last_seen_at, p.updated_at
+FROM users u
+LEFT JOIN user_photos p ON p.user_id = u.id
+WHERE u.email=?`, e)
+	u, err := scanUser(row)
+	if err == sql.ErrNoRows {
+		return User{}, ErrNotFound
+	}
+	return u, err
+}
+
 func (s *Store) DemoUser() (User, error) {
 	row := s.db.QueryRow(`
-SELECT u.id, u.handle, u.nickname, u.email, u.bio, u.must_change_password, u.is_demo,
+SELECT u.id, u.handle, u.nickname, u.email, u.bio, u.must_change_password, u.is_demo, u.email_verified,
        u.public_key_jwk, u.key_backup, u.created_at, u.last_seen_at, p.updated_at
 FROM users u
 LEFT JOIN user_photos p ON p.user_id = u.id
@@ -811,7 +917,7 @@ WHERE u.is_demo=1 LIMIT 1`)
 
 func (s *Store) ListUsers() ([]User, error) {
 	rows, err := s.db.Query(`
-SELECT u.id, u.handle, u.nickname, u.email, u.bio, u.must_change_password, u.is_demo,
+SELECT u.id, u.handle, u.nickname, u.email, u.bio, u.must_change_password, u.is_demo, u.email_verified,
        u.public_key_jwk, u.key_backup, u.created_at, u.last_seen_at, p.updated_at
 FROM users u
 LEFT JOIN user_photos p ON p.user_id = u.id
@@ -833,17 +939,18 @@ ORDER BY u.is_demo DESC, u.nickname COLLATE NOCASE ASC`)
 
 func scanUser(rs rowScanner) (User, error) {
 	var u User
-	var mustChange, isDemo int
+	var mustChange, isDemo, emailVer int
 	var created, lastSeen string
 	var photoAt sql.NullString
 	if err := rs.Scan(
-		&u.ID, &u.Handle, &u.Nickname, &u.Email, &u.Bio, &mustChange, &isDemo,
+		&u.ID, &u.Handle, &u.Nickname, &u.Email, &u.Bio, &mustChange, &isDemo, &emailVer,
 		&u.PublicKeyJWK, &u.KeyBackup, &created, &lastSeen, &photoAt,
 	); err != nil {
 		return User{}, err
 	}
 	u.MustChangePassword = mustChange != 0
 	u.IsDemo = isDemo != 0
+	u.EmailVerified = emailVer != 0
 	u.CreatedAt = parseTime(created)
 	if lastSeen != "" {
 		t := parseTime(lastSeen)

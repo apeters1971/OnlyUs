@@ -72,8 +72,11 @@
       const tr = document.createElement("tr");
       if (u.id === selectedId) tr.className = "selected";
       const isOn = u.isDemo || !!state.online?.[u.id];
+      const verPill = u.isDemo || u.emailVerified
+        ? ""
+        : ' <span class="pill" style="background:rgba(245,158,11,0.18);color:#f59e0b">⏳ Unverified</span>';
       tr.innerHTML = `
-        <td><strong>${esc(u.nickname)}</strong> ${u.isDemo ? '<span class="pill demo">Demo</span>' : ""}</td>
+        <td><strong>${esc(u.nickname)}</strong> ${u.isDemo ? '<span class="pill demo">Demo</span>' : ""}${verPill}</td>
         <td>@${esc(u.handle)}</td>
         <td>${esc(u.email)}</td>
         <td>${u.publicKeyJwk ? '<span class="pill ok">🔒 Ready</span>' : '<span class="pill">Pending</span>'}</td>
@@ -86,6 +89,18 @@
     // Settings
     const st = state.settings || {};
     $("s-allow-reg").checked = !!st.allowRegistration;
+    $("s-public-endpoint").checked = !!st.publicEndpoint;
+    $("s-public-url").value = st.publicBaseUrl || "";
+    $("s-smtp-host").value = st.smtpHost || "";
+    $("s-smtp-port").value = String(st.smtpPort || 587);
+    $("s-smtp-from").value = st.smtpFrom || "";
+    $("s-smtp-user").value = st.smtpUser || "";
+    $("s-smtp-tls").checked = !!st.smtpTls;
+    const smtpPill = $("smtp-status");
+    if (smtpPill) {
+      smtpPill.textContent = st.smtpConfigured ? "Configured" : "Not configured";
+      smtpPill.className = "pill" + (st.smtpConfigured ? " ok" : "");
+    }
     $("s-demo-enabled").checked = !!st.demoEnabled;
     $("s-demo-name").value = st.demoName || "Nova · Demo";
     $("s-demo-bio").value = st.demoBio || "";
@@ -131,6 +146,7 @@
     $("u-pw-hint").textContent = "(min 6 chars)";
     $("u-otp-wrap").hidden = false;
     $("u-otp").checked = true;
+    if ($("btn-user-verify")) $("btn-user-verify").hidden = true;
     $("btn-user-del").disabled = true;
     showMsg($("user-error"), "");
     paintAll();
@@ -148,6 +164,7 @@
     $("u-pw").required = false;
     $("u-pw-hint").textContent = "(leave blank to keep)";
     $("u-otp-wrap").hidden = true;
+    if ($("btn-user-verify")) $("btn-user-verify").hidden = !!(u.isDemo || u.emailVerified);
     $("btn-user-del").disabled = !!u.isDemo;
     showMsg($("user-error"), "");
     paintAll();
@@ -209,6 +226,18 @@
     }
   });
 
+  $("btn-user-verify")?.addEventListener("click", async () => {
+    const id = $("u-id").value;
+    if (!id) return;
+    try {
+      await api(`/api/controller/users/${encodeURIComponent(id)}/verify`, { method: "POST" });
+      resetUserForm();
+      await loadState();
+    } catch (err) {
+      showMsg($("user-error"), err.message);
+    }
+  });
+
   $("btn-user-del").addEventListener("click", async () => {
     const id = $("u-id").value;
     if (!id || !confirm("Delete this user and their conversations?")) return;
@@ -225,6 +254,14 @@
   async function saveAllSettings(okEl) {
     const payload = {
       allowRegistration: $("s-allow-reg").checked,
+      publicEndpoint: $("s-public-endpoint").checked,
+      publicBaseUrl: $("s-public-url").value.trim(),
+      smtpHost: $("s-smtp-host").value.trim(),
+      smtpPort: Number($("s-smtp-port").value || 587),
+      smtpFrom: $("s-smtp-from").value.trim(),
+      smtpUser: $("s-smtp-user").value.trim(),
+      smtpPass: $("s-smtp-pass").value.trim(),
+      smtpTls: $("s-smtp-tls").checked,
       demoEnabled: $("s-demo-enabled").checked,
       demoName: $("s-demo-name").value.trim(),
       demoBio: $("s-demo-bio").value.trim(),
@@ -236,10 +273,35 @@
     const res = await api("/api/controller/settings", { method: "PATCH", body: JSON.stringify(payload) });
     state.settings = res.settings;
     $("s-ai-key").value = "";
+    $("s-smtp-pass").value = "";
     showMsg(okEl, "Saved.");
     setTimeout(() => showMsg(okEl, ""), 2500);
     await loadState();
   }
+
+  $("btn-smtp-test")?.addEventListener("click", async () => {
+    showMsg($("set-ok"), "");
+    showMsg($("set-err"), "");
+    const to = prompt("Send test email to:", $("s-smtp-from").value.trim() || "");
+    if (!to) return;
+    try {
+      const res = await api("/api/controller/smtp/test", {
+        method: "POST",
+        body: JSON.stringify({
+          to: to.trim(),
+          smtpHost: $("s-smtp-host").value.trim(),
+          smtpPort: Number($("s-smtp-port").value || 587),
+          smtpFrom: $("s-smtp-from").value.trim(),
+          smtpUser: $("s-smtp-user").value.trim(),
+          smtpPass: $("s-smtp-pass").value.trim(),
+          smtpTls: $("s-smtp-tls").checked,
+        }),
+      });
+      showMsg($("set-ok"), `Test email sent to ${res.sentTo}!`);
+    } catch (err) {
+      showMsg($("set-err"), err.message);
+    }
+  });
 
   $("btn-ai-ctrl-test").addEventListener("click", async () => {
     showMsg($("set-ok"), "");

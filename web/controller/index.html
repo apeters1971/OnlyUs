@@ -102,6 +102,7 @@
           <div class="form-actions">
             <button type="submit" class="btn primary">Save</button>
             <button type="button" id="btn-user-new" class="btn ghost">New</button>
+            <button type="button" id="btn-user-verify" class="btn ghost" hidden>Verify Email</button>
             <button type="button" id="btn-user-del" class="btn ghost danger" disabled>Delete</button>
           </div>
         </form>
@@ -157,14 +158,55 @@
     <div id="tab-settings" class="panel" hidden>
       <div class="two-col">
         <form id="settings-form" class="card form-card">
-          <h2>Registration & Local AI (PocketAI · Ministral 3 3B)</h2>
+          <h2>Endpoint Mode, Registration &amp; Email Verification</h2>
           <label class="check-row">
             <input type="checkbox" id="s-allow-reg" />
             <span>Allow users to self-register through the OnlyUs web/mobile app</span>
           </label>
           <p class="muted small">When unchecked, only accounts added in this Controller dashboard can sign in.</p>
 
+          <label class="check-row" style="margin-top:12px">
+            <input type="checkbox" id="s-public-endpoint" />
+            <span><strong>Public Endpoint Mode</strong> (Closed by default)</span>
+          </label>
+          <p class="muted small">In Public mode, users do <strong>not</strong> see other registered users by default. They discover contacts only by exact registration email (with Accept/Ignore requests) or in-person QR scan, and new signups must click a confirmation link sent to their email address.</p>
+
+          <div id="smtp-settings-box" style="margin-top:14px;padding:12px;border:1px solid var(--border);border-radius:12px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+              <strong>Email Verification · Outgoing SMTP</strong>
+              <span id="smtp-status" class="pill">Not configured</span>
+            </div>
+            <label for="s-public-url">Public Base URL (optional — auto-detected if blank)</label>
+            <input id="s-public-url" placeholder="https://chat.example.com" />
+
+            <label for="s-smtp-host">SMTP Host</label>
+            <input id="s-smtp-host" placeholder="smtp.example.com" />
+
+            <label for="s-smtp-port">SMTP Port</label>
+            <input id="s-smtp-port" type="number" min="1" max="65535" placeholder="587" />
+
+            <label for="s-smtp-from">From Address</label>
+            <input id="s-smtp-from" placeholder="OnlyUs &lt;noreply@example.com&gt;" />
+
+            <label for="s-smtp-user">SMTP Username (optional)</label>
+            <input id="s-smtp-user" autocomplete="off" placeholder="noreply@example.com" />
+
+            <label for="s-smtp-pass">SMTP Password (optional)</label>
+            <input id="s-smtp-pass" type="password" autocomplete="new-password" placeholder="Leave blank to keep existing" />
+
+            <label class="check-row" style="margin-top:8px">
+              <input type="checkbox" id="s-smtp-tls" />
+              <span>Use Implicit TLS (SMTPS · port 465)</span>
+            </label>
+
+            <div class="form-actions" style="margin-top:10px">
+              <button type="button" id="btn-smtp-test" class="btn ghost">Send Test Email</button>
+            </div>
+          </div>
+
           <hr style="border:0;border-top:1px solid var(--border);margin:18px 0" />
+
+          <h3 style="margin:0 0 8px">Local AI (PocketAI · Ministral 3 3B)</h3>
 
           <label class="check-row">
             <input type="checkbox" id="s-ai-enabled" />

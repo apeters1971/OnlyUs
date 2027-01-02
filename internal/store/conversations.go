@@ -413,12 +413,17 @@ WHERE c.id = ?`, userID, convID).Scan(&c.ID, &c.Kind, &c.Title, &p2pInt, &create
 	c.P2POnly = p2pInt != 0
 	c.CreatedAt = parseTime(created)
 	c.UpdatedAt = parseTime(updated)
+	verifiedSet := s.VerifiedUserIDSet(userID)
 	if c.Kind == "dm" {
 		if peer, err := s.dmPeerContact(convID, userID, online); err == nil {
+			peer.Verified = verifiedSet[peer.ID]
 			c.Peer = &peer
 		}
 	} else if c.Kind == "group" {
 		if members, err := s.groupMembers(convID, online); err == nil {
+			for i := range members {
+				members[i].Verified = verifiedSet[members[i].ID]
+			}
 			c.Members = members
 		}
 		if gk, err := s.WrappedGroupKeyFor(convID, userID); err == nil {
@@ -466,6 +471,8 @@ ORDER BY c.updated_at DESC`, userID)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	rows.Close()
+	verifiedSet := s.VerifiedUserIDSet(userID)
 	out := make([]Conversation, 0, len(items))
 	for _, it := range items {
 		c := it.c
@@ -474,9 +481,13 @@ ORDER BY c.updated_at DESC`, userID)
 			if err != nil {
 				continue
 			}
+			peer.Verified = verifiedSet[peer.ID]
 			c.Peer = &peer
 		} else if c.Kind == "group" {
 			if members, err := s.groupMembers(c.ID, online); err == nil {
+				for i := range members {
+					members[i].Verified = verifiedSet[members[i].ID]
+				}
 				c.Members = members
 			}
 			if gk, err := s.WrappedGroupKeyFor(c.ID, userID); err == nil {
@@ -507,16 +518,45 @@ LIMIT 1`, convID, selfID)
 }
 
 func (s *Store) ListContacts(excludeUserID string, includeDemo bool, online map[string]bool) ([]Contact, error) {
-	q := `
+	isPublic := s.Settings().PublicEndpoint
+	verifiedSet := s.VerifiedUserIDSet(excludeUserID)
+	var rows *sql.Rows
+	var err error
+	if isPublic {
+		q := `
+SELECT u.id, u.handle, u.nickname, u.bio, u.is_demo, u.public_key_jwk, u.last_seen_at, p.updated_at
+FROM users u
+LEFT JOIN user_photos p ON p.user_id = u.id
+WHERE u.id != ? AND u.email_verified = 1
+  AND (
+    u.id IN (SELECT contact_id FROM user_contacts WHERE user_id = ?)
+    OR u.id IN (
+      SELECT m2.user_id FROM conversation_members m1
+      JOIN conversation_members m2 ON m1.conversation_id = m2.conversation_id
+      WHERE m1.user_id = ? AND m2.user_id != ?
+    )`
+		if includeDemo {
+			q += ` OR u.is_demo = 1`
+		}
+		q += `
+  )`
+		if !includeDemo {
+			q += ` AND u.is_demo = 0`
+		}
+		q += ` ORDER BY u.is_demo DESC, u.nickname COLLATE NOCASE ASC`
+		rows, err = s.db.Query(q, excludeUserID, excludeUserID, excludeUserID, excludeUserID)
+	} else {
+		q := `
 SELECT u.id, u.handle, u.nickname, u.bio, u.is_demo, u.public_key_jwk, u.last_seen_at, p.updated_at
 FROM users u
 LEFT JOIN user_photos p ON p.user_id = u.id
 WHERE u.id != ?`
-	if !includeDemo {
-		q += ` AND u.is_demo = 0`
+		if !includeDemo {
+			q += ` AND u.is_demo = 0`
+		}
+		q += ` ORDER BY u.is_demo DESC, u.nickname COLLATE NOCASE ASC`
+		rows, err = s.db.Query(q, excludeUserID)
 	}
-	q += ` ORDER BY u.is_demo DESC, u.nickname COLLATE NOCASE ASC`
-	rows, err := s.db.Query(q, excludeUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -527,6 +567,7 @@ WHERE u.id != ?`
 		if err != nil {
 			return nil, err
 		}
+		c.Verified = verifiedSet[c.ID]
 		out = append(out, c)
 	}
 	return out, rows.Err()
