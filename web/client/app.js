@@ -3820,7 +3820,9 @@
     $("peer-group-tag").hidden = !grp;
     $("peer-p2ponly-tag").hidden = !conv.p2pOnly;
     $("btn-group-info").hidden = !grp;
+    if ($("btn-channel-polls")) $("btn-channel-polls").hidden = !grp;
     if ($("btn-poll")) $("btn-poll").hidden = !grp;
+    updateChannelPollsBadge(conv);
     $("btn-call-audio").hidden = false;
     $("btn-call-video").hidden = false;
     $("btn-call-audio").title = grp
@@ -4601,6 +4603,10 @@
       saveChatScrollPos(activeConvId);
     }
     scanAndTickTimebombs();
+    updateChannelPollsBadge(conv);
+    if ($("channel-polls-dialog")?.open) {
+      renderChannelPollsModalList();
+    }
   }
 
   // --- Timebomb Messages (10s self-destruct after viewed by ALL receiving members) ---
@@ -5899,6 +5905,7 @@
         const list = messagesByConv.get(conv.id) || [];
         const i = list.findIndex((x) => x.id === msg.id);
         if (i >= 0) list[i] = res.message;
+        syncChannelPollCacheItem(conv.id, res.message);
         renderMessages(false);
       }
     } catch (err) {
@@ -5988,11 +5995,168 @@
         const list = messagesByConv.get(conv.id) || [];
         const i = list.findIndex((x) => x.id === msg.id);
         if (i >= 0) list[i] = res.message;
+        syncChannelPollCacheItem(conv.id, res.message);
         renderMessages(false);
       }
     } catch (err) {
       showToast(err.message);
     }
+  }
+
+  // --- Channel Polls Overview Modal ---
+  const channelPollsCache = new Map(); // convId -> Map(msgId -> Message)
+  let channelPollsFilter = "all"; // "all" | "open" | "closed"
+
+  function syncChannelPollCacheItem(convId, msg) {
+    if (!convId || !msg?.id) return;
+    let mp = channelPollsCache.get(convId);
+    if (!mp) {
+      mp = new Map();
+      channelPollsCache.set(convId, mp);
+    }
+    mp.set(msg.id, msg);
+  }
+
+  function getChannelPollsList(conv) {
+    if (!conv || !isGroupConv(conv)) return [];
+    const byId = new Map();
+    const cached = channelPollsCache.get(conv.id);
+    if (cached) {
+      for (const [id, m] of cached.entries()) {
+        if (!m.deleted) byId.set(id, m);
+      }
+    }
+    // Live timeline messages always take precedence over cached snapshots
+    for (const m of (messagesByConv.get(conv.id) || [])) {
+      if (!m.deleted && (m.kind === "poll" || m.payload?.kind === "poll")) {
+        byId.set(m.id, m);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  }
+
+  function updateChannelPollsBadge(conv) {
+    const badge = $("channel-polls-badge");
+    if (!badge) return;
+    if (!conv || !isGroupConv(conv)) {
+      badge.hidden = true;
+      return;
+    }
+    const polls = getChannelPollsList(conv);
+    const openCount = polls.filter((m) => !m.pollClosed).length;
+    badge.textContent = openCount > 99 ? "99+" : String(openCount);
+    badge.hidden = openCount === 0;
+  }
+
+  function renderChannelPollsModalList() {
+    const conv = activeConv();
+    const listEl = $("ch-polls-list");
+    if (!conv || !listEl) return;
+
+    const prevScroll = listEl.scrollTop;
+    const allPolls = getChannelPollsList(conv);
+    const openPolls = allPolls.filter((m) => !m.pollClosed);
+    const closedPolls = allPolls.filter((m) => !!m.pollClosed);
+
+    if ($("ch-polls-cnt-all")) $("ch-polls-cnt-all").textContent = String(allPolls.length);
+    if ($("ch-polls-cnt-open")) $("ch-polls-cnt-open").textContent = String(openPolls.length);
+    if ($("ch-polls-cnt-closed")) $("ch-polls-cnt-closed").textContent = String(closedPolls.length);
+
+    document.querySelectorAll(".ch-poll-filter").forEach((b) => {
+      b.classList.toggle("active", b.dataset.pollFilter === channelPollsFilter);
+    });
+
+    const filtered = channelPollsFilter === "open"
+      ? openPolls
+      : (channelPollsFilter === "closed" ? closedPolls : allPolls);
+
+    const loadedIds = new Set((messagesByConv.get(conv.id) || []).map((x) => x.id));
+    listEl.innerHTML = "";
+
+    if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "cqr-empty";
+      empty.textContent = channelPollsFilter === "open"
+        ? "No open polls in this channel."
+        : (channelPollsFilter === "closed" ? "No closed polls in this channel." : "No polls in this channel yet. Click + New Poll to create one!");
+      listEl.appendChild(empty);
+      return;
+    }
+
+    for (const m of filtered) {
+      const item = document.createElement("div");
+      item.className = "ch-poll-item";
+
+      const who = m.senderId === me?.id ? me : lookupPerson(conv, m.senderId);
+      const head = document.createElement("div");
+      head.className = "ch-poll-item-head";
+      head.innerHTML = `
+        <div class="avatar xs"></div>
+        <div class="ch-poll-item-meta">
+          <strong>${escapeHtml(m.senderId === me?.id ? "You" : (m.senderName || who?.nickname || "Member"))}</strong>
+          <span>${escapeHtml(fmtDateSep(m.createdAt) + " · " + fmtClock(m.createdAt))}</span>
+        </div>
+      `;
+      renderAvatar(head.querySelector(".avatar"), who || { nickname: m.senderName || "M" }, false);
+
+      if (loadedIds.has(m.id)) {
+        const jumpBtn = document.createElement("button");
+        jumpBtn.type = "button";
+        jumpBtn.className = "ch-poll-jump-btn";
+        jumpBtn.textContent = "Jump to chat ↗";
+        jumpBtn.addEventListener("click", () => {
+          $("channel-polls-dialog")?.close();
+          jumpToMessage(m.id);
+        });
+        head.appendChild(jumpBtn);
+      }
+
+      item.appendChild(head);
+      item.appendChild(buildPollCard(m, m.payload || { kind: "poll", poll: {} }, conv));
+      listEl.appendChild(item);
+    }
+
+    listEl.scrollTop = prevScroll;
+  }
+
+  async function openChannelPollsModal() {
+    const conv = activeConv();
+    if (!conv || !isGroupConv(conv)) {
+      showToast("Polls are available in group channels.");
+      return;
+    }
+    const dlg = $("channel-polls-dialog");
+    if (!dlg) return;
+    if ($("ch-polls-sub")) {
+      $("ch-polls-sub").textContent = convTitle(conv);
+    }
+    channelPollsFilter = "all";
+    renderChannelPollsModalList();
+    if (!dlg.open) dlg.showModal();
+
+    // Fetch full server poll history (including polls older than the 200-msg chat window) + P2P polls
+    try {
+      const [srvRes, localP2P] = await Promise.all([
+        api(`/api/conversations/${encodeURIComponent(conv.id)}/polls`).catch(() => ({ polls: [] })),
+        DB.listP2PMessages(conv.id).catch(() => []),
+      ]);
+      const mp = new Map();
+      for (const m of (srvRes.polls || [])) {
+        m.payload = await decryptEnvelope(m, conv);
+        mp.set(m.id, m);
+      }
+      for (const m of (localP2P || [])) {
+        if (!m.deleted && (m.kind === "poll" || m.payload?.kind === "poll") && !mp.has(m.id)) {
+          m.payload = await decryptEnvelope(m, conv);
+          mp.set(m.id, m);
+        }
+      }
+      channelPollsCache.set(conv.id, mp);
+      updateChannelPollsBadge(conv);
+      if (dlg.open && activeConvId === conv.id) {
+        renderChannelPollsModalList();
+      }
+    } catch {}
   }
 
   // --- Add Date Poll Option(s) to Connected Calendars ---
@@ -7372,6 +7536,21 @@
   if ($("btn-poll")) {
     $("btn-poll").addEventListener("click", () => openCreatePollModal());
   }
+  if ($("btn-channel-polls")) {
+    $("btn-channel-polls").addEventListener("click", () => openChannelPollsModal());
+  }
+  if ($("btn-ch-polls-new")) {
+    $("btn-ch-polls-new").addEventListener("click", () => {
+      $("channel-polls-dialog")?.close();
+      openCreatePollModal();
+    });
+  }
+  document.querySelectorAll(".ch-poll-filter").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      channelPollsFilter = btn.dataset.pollFilter || "all";
+      renderChannelPollsModalList();
+    });
+  });
   document.querySelectorAll(".poll-type-btn").forEach((btn) => {
     btn.addEventListener("click", () => setPollDraftType(btn.dataset.pollType || "text"));
   });

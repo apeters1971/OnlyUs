@@ -127,6 +127,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/{id}/members", s.handleAddGroupMembers)
 	mux.HandleFunc("DELETE /api/conversations/{id}/members/{userId}", s.handleRemoveGroupMember)
 	mux.HandleFunc("GET /api/conversations/{id}/messages", s.handleListMessages)
+	mux.HandleFunc("GET /api/conversations/{id}/polls", s.handleListPolls)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.handlePostMessage)
 	mux.HandleFunc("PATCH /api/conversations/{id}/messages/{msgId}", s.handleEditMessage)
 	mux.HandleFunc("DELETE /api/conversations/{id}/messages/{msgId}", s.handleDeleteMessage)
@@ -859,6 +860,20 @@ func (s *Server) handleVotePoll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"message": msg})
+}
+
+func (s *Server) handleListPolls(w http.ResponseWriter, r *http.Request) {
+	u, err := s.userFromRequest(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	polls, err := s.Store.ListConversationPolls(r.PathValue("id"), u.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"polls": polls})
 }
 
 func (s *Server) handleClosePoll(w http.ResponseWriter, r *http.Request) {

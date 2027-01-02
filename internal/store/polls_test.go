@@ -149,4 +149,23 @@ func TestGroupPollVoteAndClose(t *testing.T) {
 	if _, err := st.VotePoll(grp.ID, msg.ID, bob.ID, 0, false); err == nil {
 		t.Fatalf("expected error voting on closed poll")
 	}
+
+	// Regular text message should NOT appear in ListConversationPolls
+	if _, err := st.AddMessage(AddMessageInput{
+		ConversationID: grp.ID,
+		SenderID:       alice.ID,
+		E2EE:           true,
+		IV:             "iv-txt",
+		Ciphertext:     "ct-txt",
+		Kind:           "text",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pollsOnly, err := st.ListConversationPolls(grp.ID, alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pollsOnly) != 1 || pollsOnly[0].ID != msg.ID || !pollsOnly[0].PollClosed {
+		t.Fatalf("expected exactly 1 closed poll from ListConversationPolls, got %+v", pollsOnly)
+	}
 }

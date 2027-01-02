@@ -259,3 +259,39 @@ ORDER BY pv.option_idx ASC, pv.created_at ASC`, pollIDs...)
 
 	return list, nil
 }
+
+// ListConversationPolls returns all non-deleted poll messages in a conversation (newest first),
+// regardless of how many regular chat messages have scrolled past the 200-message window.
+func (s *Store) ListConversationPolls(convID, viewerID string) ([]Message, error) {
+	if !s.IsConversationMember(convID, viewerID) {
+		return nil, ErrForbidden
+	}
+	rows, err := s.db.Query(`
+SELECT m.id, m.conversation_id, m.sender_id, COALESCE(u.nickname, ''), m.e2ee, m.iv, m.ciphertext,
+       m.kind, m.media_id, m.media_iv, m.media_mime, m.media_size,
+       m.media_max_views, m.media_views_used, m.media_ttl, m.media_expires_at, m.media_gone,
+       m.reply_to, m.edited_at, m.deleted, m.created_at
+FROM messages m
+LEFT JOIN users u ON u.id = m.sender_id
+WHERE m.conversation_id=? AND m.kind='poll' AND m.deleted=0
+ORDER BY m.created_at DESC
+LIMIT 200`, convID)
+	if err != nil {
+		return nil, err
+	}
+	out := []Message{}
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	return s.attachPolls(out, viewerID)
+}
