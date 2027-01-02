@@ -1,4 +1,4 @@
-const CACHE = "onlyus-static-v36";
+const CACHE = "onlyus-static-v37";
 const ASSETS = [
   "/",
   "/favicon.ico",

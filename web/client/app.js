@@ -5722,7 +5722,10 @@
       const summary = voteMap.get(idx);
       const count = summary ? Number(summary.count || 0) : 0;
       const mine = !!(summary && summary.mine);
-      const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+      const pctDenom = allowMultiple
+        ? (uniqueVoters.size > 0 ? uniqueVoters.size : totalVotes)
+        : totalVotes;
+      const pct = pctDenom > 0 ? Math.min(100, Math.round((count / pctDenom) * 100)) : 0;
       const isFinalChoice = hasExplicitFinal && finalSet.has(idx);
       const isWinner = closed && !hasExplicitFinal && maxVotes > 0 && count === maxVotes;
 
@@ -5851,7 +5854,7 @@
       closeBtn.textContent = "Close Poll";
       closeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        openClosePollModal(m, poll, voteMap, totalVotes, maxVotes);
+        openClosePollModal(m, poll, voteMap, totalVotes, maxVotes, uniqueVoters.size);
       });
       actionsWrap.appendChild(closeBtn);
     }
@@ -5902,7 +5905,7 @@
 
   let closingPollState = null;
 
-  function openClosePollModal(msg, poll, voteMap, totalVotes, maxVotes) {
+  function openClosePollModal(msg, poll, voteMap, totalVotes, maxVotes, uniqueVotersCount = 0) {
     const dlg = $("poll-close-dialog");
     if (!dlg) return;
     closingPollState = { msg, poll };
@@ -5912,11 +5915,15 @@
     const list = $("poll-close-options");
     list.innerHTML = "";
     const options = Array.isArray(poll.options) ? poll.options : [];
+    const allowMultiple = !!poll.allowMultiple;
+    const pctDenom = allowMultiple
+      ? (uniqueVotersCount > 0 ? uniqueVotersCount : totalVotes)
+      : totalVotes;
     options.forEach((rawOpt, idx) => {
       const optObj = typeof rawOpt === "string" ? { text: rawOpt } : (rawOpt || {});
       const label = optObj.text || formatPollDateOption(optObj);
       const count = Number(voteMap.get(idx)?.count || 0);
-      const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+      const pct = pctDenom > 0 ? Math.min(100, Math.round((count / pctDenom) * 100)) : 0;
       const precheck = maxVotes > 0 && count === maxVotes;
 
       const row = document.createElement("label");
